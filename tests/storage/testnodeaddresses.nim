@@ -1,5 +1,6 @@
 import std/os
 import std/sequtils
+import std/strutils
 
 import pkg/libp2p_mix
 import pkg/libp2p_mix_transport/address/parse
@@ -80,6 +81,35 @@ suite "StorageServer - extip":
     await server.stop()
     await server.close()
     check published.mapIt($it).deduplicate() == @["/ip4/7.7.7.2/tcp/" & $port]
+
+  test "an extip Mix node never publishes its extip address without the Mix address":
+    let
+      config = StorageConf.load(
+        cmdLine = @[
+          "--data-dir=" & dataDir, "--nat=extip:7.7.7.2", "--listen-port=0",
+          "--mix-enabled=true",
+        ],
+        quitOnFailure = false,
+      )
+      key = PrivateKey.random(Secp256k1, storage_rng.Rng.instance().libp2pRng).tryGet()
+      server = StorageServer.new(config, key)
+
+    # The OS picks the port, so the extip address is known only after the start.
+    var withMix, withoutMix: int
+    server.node.switch.peerInfo.addObserver(
+      proc(p: PeerInfo) {.gcsafe, raises: [].} =
+        let addrs = p.signedPeerRecord.data.addresses.mapIt(it.address)
+        if addrs.anyIt(it.isMTAddress()):
+          inc withMix
+        elif addrs.anyIt(($it).startsWith("/ip4/7.7.7.2/")):
+          inc withoutMix
+    )
+
+    await server.start()
+    await server.stop()
+    await server.close()
+    check withMix > 0
+    check withoutMix == 0
 
 suite "StorageServer - Mix address on stop":
   let dataDir = getTempDir() / "StorageServerTest"

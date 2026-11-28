@@ -216,8 +216,10 @@ proc start*(self: StorageServer) {.async.} =
     # For example, we want to make sure that relay servers will
     # contain only the extIp, no private addresses.
     peerInfo.announcedAddrs = @[extIpAddr]
-    # We force the update to take in consideration the announcedAddrs
-    await peerInfo.update()
+    # We force the update to take in consideration the announcedAddrs.
+    # A Mix node updates once below, after it adds its Mix address.
+    if not (self.config.mixEnabled or self.config.dhtProxyServer):
+      await peerInfo.update()
 
   if self.config.dhtProxyServer:
     let
