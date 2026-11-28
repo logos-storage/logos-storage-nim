@@ -58,22 +58,32 @@ proc withMixAddress*(
     addrs: seq[MultiAddress], proto: MixProtocol, policy: PeerAddressPolicy
 ): seq[MultiAddress] =
   ## Expansion may be speculative. Only the signed record changes the live endpoint.
+  ##
+  ## The live endpoint is kept while `addrs` still offers it. libp2p does not
+  ## order relay addresses, so a newly reserved relay can come first: moving to
+  ## it would change the reply path although the relay in use is still reserved.
   result = addrs
   var info = proto.localMixPubInfo.valueOr:
     error "Failed to get Mix identity", err = error
     return
+  var chosen = Opt.none(MultiAddress)
   for endpoint in addrs:
     if not policy.accepts(endpoint) or not endpoint.isDialableMA() or
         pickMixCompatibleMultiAddr([endpoint]).isNone or
         multiAddrToBytes(info.peerId, endpoint).isErr:
       continue
-    info.multiAddr = endpoint
-    let mixAddress = info.toMixAddress().valueOr:
-      error "Failed to get Mix address", err = error
-      return
-    trace "derived new mix transport address", address = mixAddress
-    result.add(mixAddress)
+    if endpoint == info.multiAddr:
+      chosen = Opt.some(endpoint)
+      break
+    if chosen.isNone:
+      chosen = Opt.some(endpoint)
+  info.multiAddr = chosen.valueOr:
     return
+  let mixAddress = info.toMixAddress().valueOr:
+    error "Failed to get Mix address", err = error
+    return
+  trace "derived new mix transport address", address = mixAddress
+  result.add(mixAddress)
 
 proc addressMapper*(proto: MixProtocol, policy: PeerAddressPolicy): AddressMapper =
   proc(

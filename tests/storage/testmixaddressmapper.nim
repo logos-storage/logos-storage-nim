@@ -39,6 +39,13 @@ suite "Mix address mapper - announced MixTransport address":
         "/ip4/5.6.7.8/tcp/4002/p2p/16Uiu2HAmQu456Ae52JqPuqog6wCex47LLvNY8oHMBC4GRRtaStHs/p2p-circuit"
       )
       .expect("valid")
+    otherCircuitAddr = MultiAddress
+      .init(
+        "/ip4/9.8.7.6/tcp/4002/p2p/" &
+          $MixNodeInfo.generateRandom(1, Rng.instance().libp2pRng).peerId &
+          "/p2p-circuit"
+      )
+      .expect("valid")
 
   proc mixEndpoints(addrs: seq[MultiAddress]): seq[string] =
     ## The endpoints carried by the MixTransport addresses in `addrs`. Each one
@@ -206,6 +213,44 @@ suite "Mix address mapper - announced MixTransport address":
     check mixEndpoints(switch.peerInfo.addrs) == @[$circuitAddr]
     check mixEndpoints(recordAddrs()) == @[$circuitAddr]
     check localEndpoint() == $circuitAddr
+
+  test "a second relay listed first keeps the MixTransport address on the relay in use":
+    verified = @[circuitAddr]
+    await switch.peerInfo.update()
+
+    # libp2p keeps relay addresses in a hash table, so a new one can come first.
+    verified = @[otherCircuitAddr, circuitAddr]
+    await switch.peerInfo.update()
+
+    check plainAddrs(switch.peerInfo.addrs) == @[$otherCircuitAddr, $circuitAddr]
+    check mixEndpoints(switch.peerInfo.addrs) == @[$circuitAddr]
+    check mixEndpoints(recordAddrs()) == @[$circuitAddr]
+    check localEndpoint() == $circuitAddr
+
+  test "losing the relay in use moves the MixTransport address to the remaining relay":
+    verified = @[circuitAddr]
+    await switch.peerInfo.update()
+    verified = @[otherCircuitAddr, circuitAddr]
+    await switch.peerInfo.update()
+
+    verified = @[otherCircuitAddr]
+    await switch.peerInfo.update()
+
+    check mixEndpoints(switch.peerInfo.addrs) == @[$otherCircuitAddr]
+    check mixEndpoints(recordAddrs()) == @[$otherCircuitAddr]
+    check localEndpoint() == $otherCircuitAddr
+
+  test "a new endpoint listed first keeps the MixTransport address on the endpoint in use":
+    verified = @[firstAddr]
+    await switch.peerInfo.update()
+
+    verified = @[secondAddr, firstAddr]
+    await switch.peerInfo.update()
+
+    check plainAddrs(switch.peerInfo.addrs) == @[$secondAddr, $firstAddr]
+    check mixEndpoints(switch.peerInfo.addrs) == @[$firstAddr]
+    check mixEndpoints(recordAddrs()) == @[$firstAddr]
+    check localEndpoint() == $firstAddr
 
   test "a private endpoint is skipped in favour of the public one":
     verified = @[privateAddr, firstAddr]
