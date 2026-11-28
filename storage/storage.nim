@@ -332,6 +332,10 @@ proc stop*(s: StorageServer) {.async.} =
       await s.storageNode.engine.detach(DownloadTransport.Mix)
       s.mixTransport = nil
 
+  # The services stopped below update the peer record. Without the mapper,
+  # those updates cannot publish a Mix address for the stopped transport.
+  s.removeMixMapper()
+
   proc stopSwitch(): Future[void] {.async: (raises: [CancelledError]).} =
     # We can't use withTimeout as it waits for cancellation of the wrapped future,
     # and the part of switch.stop that takes time is blocked on a noCancel.
@@ -364,7 +368,6 @@ proc stop*(s: StorageServer) {.async.} =
 
   let res = await noCancel allDone[void](futures)
 
-  s.removeMixMapper()
   s.isStarted = false
 
   if res.failed.len > 0:

@@ -16,6 +16,7 @@ import ../../storage/conf
 import ../../storage/discovery
 import ../../storage/node
 import ../../storage/storage
+import ../../storage/utils/mixidentity
 import ../../storage/utils/spr
 
 suite "StorageServer - extip":
@@ -79,6 +80,53 @@ suite "StorageServer - extip":
     await server.stop()
     await server.close()
     check published.mapIt($it).deduplicate() == @["/ip4/7.7.7.2/tcp/" & $port]
+
+suite "StorageServer - Mix address on stop":
+  let dataDir = getTempDir() / "StorageServerTest"
+
+  setup:
+    createDir(dataDir / "repo")
+
+  teardown:
+    removeDir(dataDir)
+
+  test "the services stopped with the node do not publish the Mix address again":
+    # `--nat=auto` requires a bootstrap node. Nothing listens at this one.
+    let bootstrap = newStandardSwitch().peerInfo
+    bootstrap.addrs = @[
+      MultiAddress.init("/ip4/127.0.0.1/tcp/" & $(await nextFreePort(40600))).tryGet()
+    ]
+
+    let
+      port = await nextFreePort(40500)
+      config = StorageConf.load(
+        cmdLine = @[
+          "--data-dir=" & dataDir,
+          "--nat=auto",
+          "--bootstrap-node=" & bootstrap.toSpr().tryGet(),
+          "--listen-ip=127.0.0.1",
+          "--listen-port=" & $port,
+          "--mix-enabled=true",
+        ],
+        quitOnFailure = false,
+      )
+      key = PrivateKey.random(Secp256k1, storage_rng.Rng.instance().libp2pRng).tryGet()
+      server = StorageServer.new(config, key)
+      peerInfo = server.node.switch.peerInfo
+
+    # Let the loopback listen address carry Mix, as a public address does on a
+    # real node.
+    peerInfo.addressPolicy = defaultAddressPolicy
+
+    await server.start()
+    check peerInfo.addrs.anyIt(it.isMTAddress())
+
+    # AutoNAT updates the peer record while the node stops.
+    await server.stop()
+    check not peerInfo.addrs.anyIt(it.isMTAddress())
+    check server.node.discovery.mixProto.localMixPubInfo.tryGet().multiAddr ==
+      mixUnsetMultiAddr()
+    await server.close()
 
 suite "StorageServer - Kad address policy":
   let
