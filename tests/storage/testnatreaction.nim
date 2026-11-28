@@ -1,6 +1,6 @@
-import std/[importutils, net, sequtils]
+import std/[importutils, net, sequtils, sets]
 import pkg/chronos
-import pkg/libp2p/[multiaddress, multihash, multicodec]
+import pkg/libp2p/[address_manager, multiaddress, multihash, multicodec]
 import pkg/libp2p/protocols/connectivity/autonat/types
 import pkg/libp2p/protocols/connectivity/relay/client as relayClientModule
 from pkg/libp2p/protocols/connectivity/autonatv2/server import AutonatV2, new
@@ -9,6 +9,8 @@ import pkg/results
 
 import ./helpers
 import ../asynctest
+import ../../storage/utils/addrutils
+import ../../storage/utils/mixidentity
 import ../../storage/utils/natutils
 import ../../storage/nat
 import ../../storage/discovery
@@ -49,13 +51,54 @@ method createMappingFor(
 method destroyMappingFor(m: MockMapNatPortMapper, id: cint) {.gcsafe.} =
   m.destroyed.add(id)
 
-proc mappingOk(id: cint, port: uint16): Result[MappingResult, string] =
+proc mappingOk(
+    id: cint, port: uint16, externalHost = "", protocol = MappingProtocol.UPnP
+): Result[MappingResult, string] =
   Result[MappingResult, string].ok(
     MappingResult(
       id: id,
-      mapping: PlumMapping(mappingProtocol: MappingProtocol.UPnP, externalPort: port),
+      mapping: PlumMapping(
+        mappingProtocol: protocol, externalPort: port, externalHost: externalHost
+      ),
     )
   )
+
+type MockVerifier = ref object of Verifier
+  probed: seq[MultiAddress]
+  confirmed: HashSet[MultiAddress]
+
+method verify*(
+    self: MockVerifier, address: MultiAddress
+): Future[Opt[AddrState]] {.async: (raises: [CancelledError]).} =
+  self.probed.add(address)
+  if address in self.confirmed:
+    return Opt.some(AddrState.Confirmed)
+  Opt.some(AddrState.Unreachable)
+
+proc addPublicObservation(sw: Switch, ip: string, port = 40000) =
+  let
+    peer = PeerId.random(Rng.instance().libp2pRng).expect("valid")
+    observed = MultiAddress.init("/ip4/" & ip & "/tcp/" & $port).expect("valid")
+  discard sw.addressManager.addObservation(peer, observed)
+
+proc newAddressManagedSwitch(): Switch =
+  SwitchBuilder
+    .new()
+    .withRng(Rng.instance().libp2pRng)
+    .withPrivateKey(PrivateKey.random(Rng.instance().libp2pRng).expect("valid"))
+    .withAddresses(@[MultiAddress.init("/ip4/127.0.0.1/tcp/0").expect("valid")])
+    .withAddressManager(AddressManagerConfig(minCount: 1))
+    .withAddressPolicy(dialableMixAddressPolicy)
+    .withTcpTransport({ServerFlags.ReuseAddr})
+    .withNoise()
+    .withYamux()
+    .build()
+
+proc findCandidate(sw: Switch, address: MultiAddress): Option[AddrCandidate] =
+  for c in sw.addressManager.candidates():
+    if c.address == address:
+      return some(c)
+  none(AddrCandidate)
 
 asyncchecksuite "NAT reaction - port mapping":
   var sw: Switch
@@ -426,3 +469,355 @@ asyncchecksuite "NAT - AutoNAT helper target":
       clientSwitch.peerInfo.peerId, clientSwitch.peerInfo.addrs, reuseConnection = false
     )
     check eventually(clientSwitch.countAutonatHelpers() == 0)
+
+asyncchecksuite "NAT - mapped address resolution":
+  test "toAddrSource maps MappingProtocol to AddrSource":
+    check toAddrSource(MappingProtocol.UPnP) == AddrSource.Upnp
+    check toAddrSource(MappingProtocol.NatPmp) == AddrSource.NatPmp
+    check toAddrSource(MappingProtocol.PCP) == AddrSource.PortMapped
+    check toAddrSource(MappingProtocol.Direct) == AddrSource.PortMapped
+    check toAddrSource(MappingProtocol.Unknown) == AddrSource.PortMapped
+
+  test "resolveMappedAddress uses public externalHost directly":
+    let sw = newAddressManagedSwitch()
+    await sw.start()
+    defer:
+      await sw.stop()
+
+    sw.addPublicObservation("8.8.8.8")
+    let resolved = resolveMappedAddress("1.2.3.4", Port(49152), sw.addressManager)
+    check resolved == some(MultiAddress.init("/ip4/1.2.3.4/tcp/49152").expect("valid"))
+
+  test "resolveMappedAddress falls back to observed public IP behind double NAT":
+    let sw = newAddressManagedSwitch()
+    await sw.start()
+    defer:
+      await sw.stop()
+
+    sw.addPublicObservation("8.8.8.8")
+
+    # RFC1918 private WAN IP on inner router (e.g. ISP DMZ -> UniFi WAN)
+    check resolveMappedAddress("192.168.30.100", Port(49152), sw.addressManager) ==
+      some(MultiAddress.init("/ip4/8.8.8.8/tcp/49152").expect("valid"))
+
+    # CGNAT RFC6598 WAN IP
+    check resolveMappedAddress("100.64.1.2", Port(8500), sw.addressManager) ==
+      some(MultiAddress.init("/ip4/8.8.8.8/tcp/8500").expect("valid"))
+
+    # Empty or unparseable externalHost
+    check resolveMappedAddress("", Port(8500), sw.addressManager) ==
+      some(MultiAddress.init("/ip4/8.8.8.8/tcp/8500").expect("valid"))
+    check resolveMappedAddress("not-an-ip", Port(8500), sw.addressManager) ==
+      some(MultiAddress.init("/ip4/8.8.8.8/tcp/8500").expect("valid"))
+
+  test "resolveMappedAddress skips private externalHost when no public IP is observed":
+    let sw = newAddressManagedSwitch()
+    await sw.start()
+    defer:
+      await sw.stop()
+
+    check resolveMappedAddress("192.168.30.100", Port(49152), sw.addressManager).isNone
+
+    # Private LAN observation must not be treated as a public IP either
+    sw.addPublicObservation("10.0.0.5")
+    check resolveMappedAddress("192.168.30.100", Port(49152), sw.addressManager).isNone
+
+  test "resolveMappedAddress returns none for port 0":
+    let sw = newAddressManagedSwitch()
+    await sw.start()
+    defer:
+      await sw.stop()
+
+    check resolveMappedAddress("1.2.3.4", Port(0), sw.addressManager).isNone
+
+asyncchecksuite "NAT reaction - feeding mapped address to AddressManager":
+  var sw: Switch
+  var autoRelay: AutoRelayService
+  var disc: Discovery
+
+  setup:
+    autoRelay = AutoRelayService.new(
+      1, relayClientModule.RelayClient.new(), nil, Rng.instance().libp2pRng
+    )
+    sw = newAddressManagedSwitch()
+    await sw.start()
+    disc = Discovery.new(sw, isServer = false)
+
+  teardown:
+    if autoRelay.isRunning:
+      await autoRelay.stop(sw)
+    await sw.stop()
+
+  test "previously refuted Identify guess is healed immediately once port mapping succeeds":
+    let listenPort = getTcpPort(sw.peerInfo.listenAddrs[0]).get()
+    let mappedAddr =
+      MultiAddress.init("/ip4/1.2.3.4/tcp/" & $listenPort).expect("valid")
+    let verifier = MockVerifier()
+    let mapper = MockMapNatPortMapper(
+      live: true,
+      tcpResult: mappingOk(cint(1), listenPort.uint16, externalHost = "1.2.3.4"),
+    )
+    defer:
+      mapper.stop()
+
+    sw.addressManager.deriveIdentifyCandidates = true
+    sw.addressManager.verifyInterval = 1.hours
+    sw.addPublicObservation("1.2.3.4")
+
+    sw.addressManager.onReachabilityChange = proc(
+        reachability: NetworkReachability
+    ) {.async: (raises: [CancelledError]).} =
+      if reachability == NotReachable:
+        # Simulate the router opening the port right as UPnP mapping succeeds.
+        verifier.confirmed.incl(mappedAddr)
+      await mapper.handleNatStatus(
+        reachability, Opt.none(MultiAddress), disc, sw, autoRelay
+      )
+
+    # First verification pass refutes the Identify guess (port closed) and calls
+    # handleNatStatus(NotReachable) while AddressManager.verifying is still true.
+    sw.addressManager.verifier = verifier
+
+    # Must verify and confirm immediately (no 1-hour / 12-run refuted-guess wait).
+    check eventually(sw.addressManager.reachability() == NetworkReachability.Reachable)
+    check eventually(not autoRelay.isRunning)
+    check eventually(disc.isServerMode())
+    check mappedAddr in sw.addressManager.confirmedAddrs()
+    check mappedAddr in sw.peerInfo.addrs
+    let candidate = sw.findCandidate(mappedAddr)
+    check candidate.isSome
+    check AddrSource.Upnp in candidate.get.sources
+    check verifier.probed.count(mappedAddr) >= 2
+
+  test "remapped external port with NAT-PMP is registered and verified immediately":
+    let listenPort = getTcpPort(sw.peerInfo.listenAddrs[0]).get()
+    let extPort =
+      if listenPort == Port(49152):
+        Port(49153)
+      else:
+        Port(49152)
+    let mappedAddr = MultiAddress.init("/ip4/1.2.3.4/tcp/" & $extPort).expect("valid")
+    let verifier = MockVerifier(confirmed: [mappedAddr].toHashSet)
+    let mapper = MockMapNatPortMapper(
+      live: true,
+      tcpResult: mappingOk(
+        cint(1),
+        extPort.uint16,
+        externalHost = "1.2.3.4",
+        protocol = MappingProtocol.NatPmp,
+      ),
+    )
+    defer:
+      mapper.stop()
+
+    sw.addressManager.deriveIdentifyCandidates = true
+    sw.addressManager.verifyInterval = 1.hours
+    sw.addPublicObservation("1.2.3.4")
+
+    sw.addressManager.onReachabilityChange = proc(
+        reachability: NetworkReachability
+    ) {.async: (raises: [CancelledError]).} =
+      await mapper.handleNatStatus(
+        reachability, Opt.none(MultiAddress), disc, sw, autoRelay
+      )
+
+    sw.addressManager.verifier = verifier
+
+    check eventually(sw.addressManager.reachability() == NetworkReachability.Reachable)
+    check eventually(not autoRelay.isRunning)
+    check eventually(disc.isServerMode())
+    check mappedAddr in sw.addressManager.confirmedAddrs()
+    check mappedAddr in sw.peerInfo.addrs
+    let candidate = sw.findCandidate(mappedAddr)
+    check candidate.isSome
+    check AddrSource.NatPmp in candidate.get.sources
+
+  test "double NAT private externalHost combines observed public IP and external port":
+    let extPort = Port(49152)
+    let expectedAddr = MultiAddress.init("/ip4/8.8.8.8/tcp/49152").expect("valid")
+    let privateWanAddr =
+      MultiAddress.init("/ip4/192.168.30.100/tcp/49152").expect("valid")
+    let verifier = MockVerifier(confirmed: [expectedAddr].toHashSet)
+    let mapper = MockMapNatPortMapper(
+      live: true,
+      tcpResult: mappingOk(
+        cint(1),
+        extPort.uint16,
+        externalHost = "192.168.30.100",
+        protocol = MappingProtocol.UPnP,
+      ),
+    )
+    defer:
+      mapper.stop()
+
+    sw.addressManager.deriveIdentifyCandidates = true
+    sw.addressManager.verifyInterval = 1.hours
+    sw.addPublicObservation("8.8.8.8")
+
+    sw.addressManager.onReachabilityChange = proc(
+        reachability: NetworkReachability
+    ) {.async: (raises: [CancelledError]).} =
+      await mapper.handleNatStatus(
+        reachability, Opt.none(MultiAddress), disc, sw, autoRelay
+      )
+
+    sw.addressManager.verifier = verifier
+
+    check eventually(sw.addressManager.reachability() == NetworkReachability.Reachable)
+    check eventually(not autoRelay.isRunning)
+    check eventually(disc.isServerMode())
+    check expectedAddr in sw.addressManager.confirmedAddrs()
+    check expectedAddr in sw.peerInfo.addrs
+    check privateWanAddr notin verifier.probed
+    check sw.findCandidate(privateWanAddr).isNone
+
+  test "double NAT without observed public IP skips private WAN IP until observation arrives":
+    let expectedAddr = MultiAddress.init("/ip4/8.8.8.8/tcp/49152").expect("valid")
+    let privateWanAddr =
+      MultiAddress.init("/ip4/192.168.30.100/tcp/49152").expect("valid")
+    let mapper = MockMapNatPortMapper(
+      live: true, tcpResult: mappingOk(cint(1), 49152, externalHost = "192.168.30.100")
+    )
+    defer:
+      mapper.stop()
+
+    await mapper.handleNatStatus(
+      NotReachable, Opt.none(MultiAddress), disc, sw, autoRelay
+    )
+
+    check sw.findCandidate(privateWanAddr).isNone
+    check sw.findCandidate(expectedAddr).isNone
+    check privateWanAddr notin sw.peerInfo.addrs
+
+    # Once Identify observes the ISP's public IP, the registered mapper picks it up.
+    sw.addPublicObservation("8.8.8.8")
+    await sw.peerInfo.update()
+
+    let candidate = sw.findCandidate(expectedAddr)
+    check candidate.isSome
+    check AddrSource.Upnp in candidate.get.sources
+    check expectedAddr in sw.peerInfo.addrs
+
+  test "firewall blocking mapped port keeps relay running and withdraws unverified address":
+    let mappedAddr = MultiAddress.init("/ip4/1.2.3.4/tcp/49152").expect("valid")
+    let verifier = MockVerifier() # rejects everything initially
+    let mapper = MockMapNatPortMapper(
+      live: true, tcpResult: mappingOk(cint(1), 49152, externalHost = "1.2.3.4")
+    )
+    defer:
+      mapper.stop()
+
+    sw.addressManager.deriveIdentifyCandidates = true
+    sw.addressManager.verifyInterval = 1.hours
+    sw.addPublicObservation("1.2.3.4")
+
+    sw.addressManager.onReachabilityChange = proc(
+        reachability: NetworkReachability
+    ) {.async: (raises: [CancelledError]).} =
+      await mapper.handleNatStatus(
+        reachability, Opt.none(MultiAddress), disc, sw, autoRelay
+      )
+
+    sw.addressManager.verifier = verifier
+
+    # Mapped address is probed immediately and marked Unreachable, not dropped.
+    check eventually(mappedAddr in verifier.probed)
+    check eventually(
+      sw.findCandidate(mappedAddr).isSome and
+        sw.findCandidate(mappedAddr).get.state == AddrState.Unreachable
+    )
+    # Withdrawn from peerInfo.addrs while relay remains running.
+    check eventually(mappedAddr notin sw.peerInfo.addrs)
+    check autoRelay.isRunning
+    check not disc.isServerMode()
+
+    # Once the firewall opens, the retained candidate confirms on the next check.
+    verifier.confirmed.incl(mappedAddr)
+    sw.addressManager.triggerVerification()
+    check eventually(sw.addressManager.reachability() == NetworkReachability.Reachable)
+    check eventually(not autoRelay.isRunning)
+    check eventually(disc.isServerMode())
+    check mappedAddr in sw.peerInfo.addrs
+
+  test "close and stop remove the mapper and stale candidate cleanly":
+    let mappedAddr = MultiAddress.init("/ip4/1.2.3.4/tcp/49152").expect("valid")
+    let mapper = MockMapNatPortMapper(
+      live: true, tcpResult: mappingOk(cint(1), 49152, externalHost = "1.2.3.4")
+    )
+
+    await mapper.handleNatStatus(
+      NotReachable, Opt.none(MultiAddress), disc, sw, autoRelay
+    )
+    check sw.findCandidate(mappedAddr).isSome
+    check AddrSource.Upnp in sw.addressManager.mapperSources()
+
+    mapper.stop()
+
+    check AddrSource.Upnp notin sw.addressManager.mapperSources()
+    check sw.findCandidate(mappedAddr).isNone
+    # A subsequent peerInfo.update() must not re-add the removed mapping.
+    await sw.peerInfo.update()
+    check sw.findCandidate(mappedAddr).isNone
+    check mappedAddr notin sw.peerInfo.addrs
+
+  test "failed mapping recreation clears the stale candidate and announced address":
+    let mappedAddr = MultiAddress.init("/ip4/1.2.3.4/tcp/49152").expect("valid")
+    let mapper = MockMapNatPortMapper(
+      live: true, tcpResult: mappingOk(cint(1), 49152, externalHost = "1.2.3.4")
+    )
+    defer:
+      mapper.stop()
+
+    await mapper.handleNatStatus(
+      NotReachable, Opt.none(MultiAddress), disc, sw, autoRelay
+    )
+    check mappedAddr in sw.peerInfo.addrs
+    check sw.findCandidate(mappedAddr).isSome
+
+    # Mapping dies and router refuses recreation.
+    mapper.live = false
+    mapper.tcpResult = Result[MappingResult, string].err("mapping refused")
+
+    await mapper.handleNatStatus(
+      NotReachable, Opt.none(MultiAddress), disc, sw, autoRelay
+    )
+
+    check AddrSource.Upnp notin sw.addressManager.mapperSources()
+    check sw.findCandidate(mappedAddr).isNone
+    check mappedAddr notin sw.peerInfo.addrs
+
+  test "recreating a dead mapping with a new port and protocol replaces the candidate":
+    let firstAddr = MultiAddress.init("/ip4/1.2.3.4/tcp/49152").expect("valid")
+    let secondAddr = MultiAddress.init("/ip4/1.2.3.4/tcp/49153").expect("valid")
+    let mapper = MockMapNatPortMapper(
+      live: true,
+      tcpResult: mappingOk(
+        cint(1), 49152, externalHost = "1.2.3.4", protocol = MappingProtocol.UPnP
+      ),
+    )
+    defer:
+      mapper.stop()
+
+    await mapper.handleNatStatus(
+      NotReachable, Opt.none(MultiAddress), disc, sw, autoRelay
+    )
+    check sw.findCandidate(firstAddr).isSome
+    check AddrSource.Upnp in sw.findCandidate(firstAddr).get.sources
+
+    # Mapping dies and is recreated on a different port with NAT-PMP.
+    mapper.live = false
+    mapper.tcpResult = mappingOk(
+      cint(2), 49153, externalHost = "1.2.3.4", protocol = MappingProtocol.NatPmp
+    )
+
+    await mapper.handleNatStatus(
+      NotReachable, Opt.none(MultiAddress), disc, sw, autoRelay
+    )
+
+    check sw.findCandidate(firstAddr).isNone
+    check firstAddr notin sw.peerInfo.addrs
+    check sw.findCandidate(secondAddr).isSome
+    check AddrSource.NatPmp in sw.findCandidate(secondAddr).get.sources
+    check secondAddr in sw.peerInfo.addrs
+    check AddrSource.Upnp notin sw.addressManager.mapperSources()
+    check AddrSource.NatPmp in sw.addressManager.mapperSources()

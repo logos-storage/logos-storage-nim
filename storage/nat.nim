@@ -8,7 +8,7 @@
 
 {.push raises: [].}
 
-import std/[options, net, os, random, sequtils, sets, json]
+import std/[options, net, os, random, sequtils, sets, json, strutils]
 import results
 
 import pkg/chronos
@@ -23,6 +23,7 @@ import pkg/libp2p/protocols/connectivity/dcutr/server as dcutrServerModule
 import pkg/libp2p/wire
 
 import ./utils
+import ./utils/addrutils
 import ./utils/natutils
 import ./discovery
 
@@ -34,10 +35,15 @@ type NatConfig* = object
   of true: extIp*: IpAddress
   of false: nat*: NatStrategy
 
+const
+  UnspecifiedIpv4 = IpAddress(family: IpAddressFamily.IPv4, address_v4: [0'u8, 0, 0, 0])
+  VerifyTriggerDelaySteps = 16
+
 type PortMapping* = object
   tcpMappingId: cint
   activeMappingProtocol*: MappingProtocol
   activeTcpPort*: Port
+  externalHost*: string
 
 type NatPortMapper* = ref object of RootObj
   natConfig*: NatConfig
@@ -48,6 +54,49 @@ type NatPortMapper* = ref object of RootObj
   portMapping*: Option[PortMapping]
   plumInitialized: bool
   stopped: bool
+  addressManager: AddressManager
+  addressMapper: AddressMapper
+  addressMapperSource: Option[AddrSource]
+  lastMappedAddr: Option[MultiAddress]
+  verifyTriggerFut: Future[void].Raising([])
+
+func toAddrSource*(protocol: MappingProtocol): AddrSource =
+  case protocol
+  of MappingProtocol.UPnP:
+    AddrSource.Upnp
+  of MappingProtocol.NatPmp:
+    AddrSource.NatPmp
+  of MappingProtocol.PCP, MappingProtocol.Direct, MappingProtocol.Unknown:
+    AddrSource.PortMapped
+
+proc resolveMappedAddress*(
+    externalHost: string, externalPort: Port, addressManager: AddressManager
+): Option[MultiAddress] =
+  ## Builds a public TCP multiaddress for a router port mapping.
+  ## Uses `externalHost` directly when it is a globally routable IP.
+  ## Behind double NAT (e.g. an ISP router in DMZ mode ahead of an inner
+  ## UPnP/NAT-PMP router), `externalHost` is a private WAN IP, so we combine
+  ## the public IPv4 observed by `addressManager` with `externalPort` instead.
+  if externalPort == Port(0):
+    return none(MultiAddress)
+
+  let host = externalHost.strip()
+  if host.len > 0:
+    try:
+      let ip = parseIpAddress(host)
+      let mapped = getMultiAddrWithIpAndTcpPort(ip, externalPort)
+      if mapped.isPublicMA():
+        return some(mapped)
+    except ValueError:
+      discard
+
+  if not addressManager.isNil:
+    let templateAddr = getMultiAddrWithIpAndTcpPort(UnspecifiedIpv4, externalPort)
+    let observed = addressManager.externalAddrFor(templateAddr)
+    if observed.isPublicMA():
+      return some(observed)
+
+  none(MultiAddress)
 
 # libplum seams, extracted as methods so tests can override them without I/O.
 
@@ -125,14 +174,115 @@ method mapNatPorts*(
       tcpMappingId: tcpRes.value.id,
       activeMappingProtocol: tcpRes.value.mapping.mappingProtocol,
       activeTcpPort: Port(tcpRes.value.mapping.externalPort),
+      externalHost: tcpRes.value.mapping.externalHost,
     )
   )
 
   let pm = m.portMapping.get
   some((pm.activeTcpPort, pm.activeMappingProtocol))
 
+proc unregisterAddressMapper(m: NatPortMapper) =
+  if not m.verifyTriggerFut.isNil:
+    m.verifyTriggerFut.cancelSoon()
+    m.verifyTriggerFut = nil
+
+  if not m.addressManager.isNil:
+    if not m.addressMapper.isNil:
+      m.addressManager.removeMapper(m.addressMapper)
+    if m.lastMappedAddr.isSome and m.addressMapperSource.isSome:
+      let
+        mapped = m.lastMappedAddr.get
+        source = m.addressMapperSource.get
+      # If no other source owns this candidate, drop it immediately so callers
+      # do not see a stale candidate before the next peerInfo.update() or
+      # during shutdown when peerInfo.update() must not run.
+      for candidate in m.addressManager.candidates():
+        if candidate.address == mapped and candidate.sources == {source}:
+          discard m.addressManager.remove(mapped)
+          break
+
+  m.addressMapper = nil
+  m.addressMapperSource = none(AddrSource)
+  m.lastMappedAddr = none(MultiAddress)
+  m.addressManager = nil
+
+proc buildAddressMapper(m: NatPortMapper): AddressMapper =
+  proc(
+      listenAddrs: seq[MultiAddress]
+  ): Future[seq[MultiAddress]] {.async: (raises: [CancelledError]).} =
+    if m.stopped or m.portMapping.isNone:
+      m.lastMappedAddr = none(MultiAddress)
+      return listenAddrs
+
+    let pm = m.portMapping.get
+    let mappedOpt =
+      resolveMappedAddress(pm.externalHost, pm.activeTcpPort, m.addressManager)
+    if mappedOpt.isNone:
+      m.lastMappedAddr = none(MultiAddress)
+      return listenAddrs
+
+    let mapped = mappedOpt.get
+    m.lastMappedAddr = some(mapped)
+    if mapped in listenAddrs:
+      return listenAddrs
+    listenAddrs & @[mapped]
+
+proc registerMappedAddress(
+    m: NatPortMapper, switch: Switch, forceVerify = false
+): Future[bool] {.async: (raises: [CancelledError]).} =
+  ## Ensures `switch.addressManager` has a mapper for the active port mapping
+  ## and refreshes `peerInfo` so the resolved public address enters
+  ## `AddressManager`'s candidates. Returns true when an immediate verification
+  ## pass should probe the mapped address.
+  if m.stopped or m.portMapping.isNone or switch.addressManager.isNil:
+    return false
+
+  let
+    pm = m.portMapping.get
+    source = toAddrSource(pm.activeMappingProtocol)
+    manager = switch.addressManager
+    prevMapped = m.lastMappedAddr
+    needsRegister =
+      m.addressManager != manager or m.addressMapper.isNil or
+      m.addressMapperSource != some(source)
+
+  if needsRegister:
+    m.unregisterAddressMapper()
+    m.addressManager = manager
+    m.addressMapperSource = some(source)
+    m.addressMapper = m.buildAddressMapper()
+    manager.addMapper(m.addressMapper, source)
+
+  await switch.peerInfo.update()
+  if m.stopped:
+    return false
+
+  m.lastMappedAddr.isSome and
+    (forceVerify or needsRegister or m.lastMappedAddr != prevMapped)
+
+proc scheduleVerification(m: NatPortMapper, addressManager: AddressManager) =
+  ## Triggers an immediate verification pass once the current
+  ## `AddressManager.verifyCandidates` callback unwinds. Calling
+  ## `triggerVerification()` directly inside `handleNatStatus` is a no-op when
+  ## `handleNatStatus` was invoked from `verifyCandidates` (while `verifying`
+  ## is still true).
+  if not m.verifyTriggerFut.isNil:
+    m.verifyTriggerFut.cancelSoon()
+    m.verifyTriggerFut = nil
+
+  proc triggerAfterPass() {.async: (raises: []).} =
+    try:
+      await stepsAsync(VerifyTriggerDelaySteps)
+      if not m.stopped and m.addressManager == addressManager and m.portMapping.isSome:
+        addressManager.triggerVerification()
+    except CancelledError:
+      discard
+
+  m.verifyTriggerFut = triggerAfterPass()
+
 proc close*(m: NatPortMapper) =
   m.resetMappings()
+  m.unregisterAddressMapper()
 
   if m.plumInitialized:
     discard cleanup()
@@ -169,6 +319,8 @@ method handleNatStatus*(
   of NotReachable:
     await discovery.setServerMode(isServer = false)
 
+    var triggerVerify = false
+
     if not m.hasLivePortMapping():
       let maybePorts = await m.mapNatPorts()
       if m.stopped:
@@ -178,8 +330,23 @@ method handleNatStatus*(
         # The announce happens once AutoNAT confirms Reachable.
         let (tcpPort, protocol) = maybePorts.get()
         info "Port mapping created successfully", tcpPort, protocol
+        triggerVerify = await m.registerMappedAddress(switch, forceVerify = true)
+        if m.stopped:
+          return
       else:
+        let hadMapper = not m.addressMapper.isNil
         m.close()
+        if hadMapper and not m.stopped:
+          await switch.peerInfo.update()
+          if m.stopped:
+            return
+    elif m.portMapping.isSome:
+      # Live mapping already exists (e.g. Reachable -> NotReachable after an
+      # ISP IP change, or a pre-existing mapping not yet registered on switch).
+      # Refresh the mapper so AddressManager picks up the current public IP.
+      triggerVerify = await m.registerMappedAddress(switch)
+      if m.stopped:
+        return
 
     # A mapping can succeed while the firewall still blocks incoming dials.
     # Keep the relay available until AutoNAT confirms direct reachability.
@@ -189,6 +356,12 @@ method handleNatStatus*(
         debug "AutoRelayService started"
       except LPError as exc:
         warn "Failed to start AutoRelayService", err = exc.msg
+
+    if m.stopped:
+      return
+
+    if triggerVerify and not switch.addressManager.isNil:
+      m.scheduleVerification(switch.addressManager)
 
 proc reachabilityStr*(autonat: Option[AutonatV2Service]): string =
   if autonat.isSome:
