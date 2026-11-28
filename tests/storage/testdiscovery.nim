@@ -1,4 +1,6 @@
 import std/sequtils
+import std/strutils
+import pkg/chronicles
 import pkg/chronos
 import pkg/libp2p except setup
 import pkg/libp2p/multiaddress
@@ -80,6 +82,42 @@ suite "Discovery - Mix local address":
     publish(@[udpAddr])
 
     check $mixProto.localMixPubInfo.tryGet().multiAddr == $mixUnsetMultiAddr()
+
+  test "the Mix local address is reported only when it changes":
+    var reports = 0
+    let previousWriter = defaultChroniclesStream.output.writer
+    defaultChroniclesStream.output.writer = proc(
+        level: LogLevel, message: LogOutputStr
+    ) =
+      if "Mix local address updated" in message:
+        inc reports
+    defer:
+      defaultChroniclesStream.output.writer = previousWriter
+
+    # Startup notifications arrive before any Mix address is published.
+    publish(@[])
+    publish(@[udpAddr])
+    check reports == 0
+
+    publish(@[directAddr])
+    check reports == 1
+
+    # The same endpoint again, then with an unrelated address beside it.
+    publish(@[directAddr])
+    publish(@[directAddr, otherAddr])
+    check reports == 1
+    check $mixProto.localMixPubInfo.tryGet().multiAddr == $directAddr
+
+    publish(@[otherAddr])
+    check reports == 2
+    check $mixProto.localMixPubInfo.tryGet().multiAddr == $otherAddr
+
+    publish(@[])
+    check reports == 3
+    check $mixProto.localMixPubInfo.tryGet().multiAddr == $mixUnsetMultiAddr()
+
+    publish(@[])
+    check reports == 3
 
 suite "Discovery - bootstrap addresses":
   let

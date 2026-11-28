@@ -389,6 +389,12 @@ proc mixAddressObserver*(d: Discovery): PeerInfoObserver =
       mixAddr = info.multiAddr
       break
 
+    # A mounted protocol or an unrelated address also notifies. Report an
+    # endpoint only when it changes.
+    let current = d.mixProto.localMixPubInfo
+    if current.isOk and current.get().multiAddr == mixAddr:
+      return
+
     let res = d.mixProto.setLocalMultiAddr(mixAddr)
     if res.isErr:
       error "Failed to update Mix local address", address = mixAddr, err = res.error
