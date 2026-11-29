@@ -11,7 +11,6 @@ import pkg/stew/base64
 
 import ../asynctest
 import ../checktest
-import ../storage/examples
 import ../../library/node_factory
 import ../../library/storage_api/naming_api
 import ../../storage/naming/record
@@ -95,7 +94,7 @@ asyncchecksuite "Libstorage - names":
 
   test "refresh refuses a name record that is not valid":
     let
-      privateKey = PrivateKey.example
+      privateKey = PrivateKey.random(newRng()[]).get()
       catalogName = name(privateKey.getPublicKey().get(), "catalog").get()
       catalogKey = $Cid.init(nameKey(catalogName)).get()
       # The label of this name record doesn't match the name key.
