@@ -79,8 +79,8 @@ twonodessuite "Names":
     setFilePermissions(keyFile, {fpUserRead, fpUserWrite})
 
     result = execCmdEx(
-      "build/name_record --key-file " & quoteShell(keyFile) &
-        " --label catalog --cid " & $cid,
+      "build/name_record --key-file " & quoteShell(keyFile) & " --label catalog --cid " &
+        $cid,
       options = {},
       workingDir = repoDir,
     )
