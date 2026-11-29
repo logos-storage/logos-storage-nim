@@ -49,7 +49,9 @@ proc parsePublicKey*(peerId: string): Result[PublicKey, ref CatchableError] =
 
   return ok(publicKey)
 
-proc parseNameRecord*(name: Name, record: string): Result[seq[byte], ref CatchableError] =
+proc parseNameRecord*(
+    name: Name, record: string
+): Result[seq[byte], ref CatchableError] =
   ## The bytes of a signed name record of the name, in base64url. The DHT checks
   ## the other rules, such as the expiration, when the node advertises it.
   var bytes: seq[byte]

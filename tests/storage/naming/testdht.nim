@@ -134,9 +134,10 @@ asyncchecksuite "Name refresh with a signed name record":
       recordCid = Cid.example,
       signingKey = ciKey,
   ): seq[byte] =
-    SignedNameRecord.init(signingKey, newRecord(seqnum, expiration, label, recordCid))
-    .tryGet()
-    .encode()
+    SignedNameRecord
+      .init(signingKey, newRecord(seqnum, expiration, label, recordCid))
+      .tryGet()
+      .encode()
 
   test "advertises a name record signed by another key than the key of the node":
     let
