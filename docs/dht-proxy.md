@@ -1,7 +1,7 @@
 # DHT provider lookups through MixTransport
 
-With `--mix-enabled=true`, a client asks a proxy from its configured
-`--dht-mix-proxy` records or its discovered proxy services to find providers. The proxy is the final Mix hop and
+With `--mix-enabled=true`, a client asks a proxy from its discovered proxy services
+to find providers. The proxy is the final Mix hop and
 terminates a reliable MixTransport stream. The proxy runs the direct DHT lookup
 on behalf of the client and returns provider peer records on that same stream.
 MixTransport segments the response across Mix packets and supplies reply SURBs.
@@ -14,7 +14,7 @@ session available to other operations. Server shutdown stops the shared service.
 
 ## Configuration and compatibility
 
-Each configured proxy signed peer record must contain a `/mix-transport` address carrying
+Each discovered proxy peer record must contain a `/mix-transport` address carrying
 its Mix public information. The embedded peer identity must match the record's
 peer ID. An ordinary TCP address alone is insufficient. The client obtains the
 proxy's Mix public information from its advertised address. Discovered proxy
@@ -31,8 +31,8 @@ redistribute the updated record to clients. Relay-only mode does not serve looku
 The stream protocol uses `/storage/dht-proxy/2.0.0`. Protobuf field numbers and
 status values are unchanged. Version 1 proxies are incompatible with the new
 transport topology and response limits. Clients do not retry the legacy protocol
-or make a direct DHT query when a Mix lookup fails. Deploy updated proxies and
-replace their configured records before switching clients.
+or make a direct DHT query when a Mix lookup fails. Deploy updated proxies
+before switching clients.
 
 ## Limits and failures
 

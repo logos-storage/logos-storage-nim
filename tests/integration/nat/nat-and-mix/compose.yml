@@ -192,10 +192,6 @@ services:
       - *mix_proxy_1_ip
       - -%-
       - enable_mix
-      - *mix_proxy_1_ip
-      - *mix_proxy_2_ip
-      - *mix_proxy_3_ip
-      - *mix_proxy_4_ip
 
   leecher:
     image: localhost/storage-nat
@@ -216,7 +212,3 @@ services:
       - *mix_proxy_1_ip
       - -%-
       - enable_mix
-      - *mix_proxy_1_ip
-      - *mix_proxy_2_ip
-      - *mix_proxy_3_ip
-      - *mix_proxy_4_ip

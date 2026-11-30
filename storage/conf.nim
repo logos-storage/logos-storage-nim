@@ -182,31 +182,16 @@ type
       envVarValueSep: ";"
     .}: seq[SignedPeerRecord]
 
-    dhtMixProxies* {.
-      desc:
-        "DHT proxy signed peer records with matching /mix public addresses and MixTransport support",
-      name: "dht-mix-proxy",
-      envVarValueSep: ";"
-    .}: seq[SignedPeerRecord]
-
     mixEnabled* {.
       desc:
-        "Route DHT provider lookups through the Mix protocol via the " &
-        "dht-mix-proxy. Hides the requester's identity from the proxy",
+        "Route DHT provider lookups through the Mix protocol via a discovered " &
+        "DHT proxy. Hides the requester's identity from the proxy",
       defaultValue: false,
       name: "mix-enabled"
     .}: bool
 
     mixPool* {.
       desc: "Path to the Mix relay pool JSON file", defaultValue: "", name: "mix-pool"
-    .}: string
-
-    mixPoolJson* {.
-      desc:
-        "Inline JSON content of the Mix relay pool." &
-        "Takes precedence over --mix-pool when non-empty",
-      defaultValue: "",
-      name: "mix-pool-json"
     .}: string
 
     dhtProxyMaxInFlight* {.

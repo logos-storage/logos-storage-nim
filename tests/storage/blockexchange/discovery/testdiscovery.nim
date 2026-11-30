@@ -150,7 +150,7 @@ asyncchecksuite "Block Advertising and Discovery":
     discovery.refCid = manifestBlock.cid
     # The lookup is mocked, but find still requires Mix to be configured.
     discovery.mixProto = MixProtocol()
-    discovery.staticDhtMixProxies = @[SignedPeerRecord.example.data]
+    discovery.addDhtProxy(SignedPeerRecord.example.data)
     discovery.mixPeerTransport = MixPeerTransport()
 
     # Better safe than sorry.

@@ -108,34 +108,9 @@ private_node() {
 }
 
 enable_mix() {
-  local info
-
   _config_opts+=(
     --mix-enabled
   )
-
-  rm -rf /tmp/mixinfo.jsonl || true
-
-  _echoerr "Querying mix nodes: $*"
-
-  for mix_ip in "$@"; do
-    info=$(_api_request "$mix_ip" "/api/storage/v1/debug/info")
-    echo "$info" | jq '{
-      peerId: .table.localNode.peerId,
-      multiAddr: .addrs[0],
-      mixPubKey: .mixPubKey,
-      libp2pPubKey: .libp2pPubKey
-    }' >> /tmp/mixinfo.jsonl
-    _config_opts+=("--dht-mix-proxy=$(echo "$info" | jq --raw-output .spr)")
-  done
-
-  if [[ -s /tmp/mixinfo.jsonl ]]; then
-    mix_pool_json_str=$(jq -n --slurpfile relays /tmp/mixinfo.jsonl '{
-      version: 1,
-      relays: $relays
-    }')
-    _config_opts+=(--mix-pool-json="$mix_pool_json_str")
-  fi
 }
 
 enable_nat_servers() {
