@@ -53,6 +53,9 @@ import ./json
 logScope:
   topics = "storage restapi"
 
+# The DHT limits a name record to 3072 bytes, which is 4096 bytes in base64url.
+const MaxNameRecordBodyLength = 4096
+
 declareCounter(storage_api_uploads, "storage API uploads")
 declareCounter(storage_api_downloads, "storage API downloads")
 
@@ -865,6 +868,18 @@ proc initNamesApi(
 
     let name = parseName(nameKey.get()).valueOr:
       return RestApiResponse.error(Http400, error.msg, headers = headers)
+
+    # Refuse a body that is too long, or sent in chunks because chronos doesn't
+    # know the length of a body sent in chunks.
+    # https://github.com/status-im/nim-chronos/blob/2d81a7625d74269581ba24c8bc40b69fccf27d47/chronos/apps/http/httpserver.nim#L507-L529
+    if HttpRequestFlags.UnboundBody in request.requestFlags or
+        request.contentLength > MaxNameRecordBodyLength:
+      return RestApiResponse.error(
+        Http413,
+        "The body must have a Content-Length of " & $MaxNameRecordBodyLength &
+          " bytes at most",
+        headers = headers,
+      )
 
     let body =
       try:

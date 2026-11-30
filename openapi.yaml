@@ -802,6 +802,8 @@ paths:
           description: Invalid name key, or the name record is not a signed name record of the name key
         "403":
           description: The Origin header is refused
+        "413":
+          description: The body is longer than 4096 bytes, or is chunked
         "500":
           description: The DHT refuses the name record, or the node can't advertise it
 

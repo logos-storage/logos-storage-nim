@@ -48,7 +48,7 @@ Please check `build/storage --help` for more information.
 
 ## API
 
-The node exposes an HTTP API for testing and debugging only. It is not a public API: applications use the C library, see [Bindings](#bindings).
+The node exposes an HTTP API for testing and debugging only. It is not a public API: applications use the C library, see [Bindings](#bindings). Two exceptions: the upload of Logos packages for [package releases](https://github.com/logos-co/logos-modules-release#releasing-a-module), and the refresh call, with which a CI publishes a name.
 
 The OpenAPI spec is in [openapi.yaml](openapi.yaml).
 

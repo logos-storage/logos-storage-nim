@@ -206,10 +206,15 @@ proc refresh*(
   # - `isValid` on the name record
   # - `select` on [name record, stored name record]
   # - each peer that receives it runs `isValid` and `select` too
-  let advertised = await discovery.putValue(nameKey(name), bytes)
+  let
+    key = nameKey(name)
+    advertised = await discovery.putValue(key, bytes)
 
   if advertised.isErr:
-    warn "Cannot advertise the name record", error = advertised.error.msg
+    let cid = Cid.init(key).expect("nameKey builds a valid CID")
+
+    warn "Cannot advertise the name record",
+      nameKey = $cid, error = advertised.error.msg
 
     return err(advertised.error)
 

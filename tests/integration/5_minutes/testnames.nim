@@ -54,11 +54,6 @@ twonodessuite "Names":
     let info = (await client.info()).get
     info["id"].getStr()
 
-  proc someCid(): Cid =
-    let hash = MultiHash.digest("sha2-256", "some content".toBytes).get
-
-    Cid.init(CIDv1, multiCodec("raw"), hash).get
-
   proc newCiKey(): PrivateKey =
     PrivateKey.random(newRng()).get
 
@@ -325,24 +320,14 @@ twonodessuite "Names":
     check response.status == 400
 
   test "refresh refuses another Origin", namesConfig:
-    let
-      ciKey = newCiKey()
-      record = signedRecord(ciKey, someCid())
-
     let response = await client2.refreshNameRaw(
-      nameKeyOf(ciKey, "catalog"),
-      headers = @[("Origin", "http://other.example")],
-      body = record,
+      unpublishedNameKey(), headers = @[("Origin", "http://other.example")]
     )
 
     check response.status == 403
 
   test "refresh refuses a name key that is not a CID", namesConfig:
-    let
-      ciKey = newCiKey()
-      record = signedRecord(ciKey, someCid())
-
-    let response = await client1.refreshNameRaw("not-a-cid", body = record)
+    let response = await client1.refreshNameRaw("not-a-cid")
 
     check response.status == 400
 
