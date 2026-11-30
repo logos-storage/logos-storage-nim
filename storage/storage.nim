@@ -27,7 +27,6 @@ import pkg/libp2p/services/autorelayservice
 import pkg/libp2p/transports/tcptransport
 import pkg/libp2p_mix
 import pkg/libp2p_mix/pool
-import pkg/libp2p_mix_transport/address/parse
 import pkg/presto
 import pkg/taskpools
 
@@ -78,6 +77,8 @@ type
     serviceProviders: Option[ServiceProviders]
     holePunchHandler: Option[connmanager.PeerEventHandler]
     bootstrapDials: Future[void].Raising([CancelledError])
+    mixAddressObserver: PeerInfoObserver
+    mixMapper: AddressMapper
     mixTransport: MixTransport
     isStarted: bool
 
@@ -108,7 +109,7 @@ proc enableMix(
       raise
         newException(StorageError, "Failed to load or generate Mix keys: " & error.msg)
     # We define a placeholder here.
-    # For nat:extip, the address will be updated by `updateLocalMultiAddr` on node start.
+    # The signed Mix address supplies the endpoint once the node publishes it.
     # For nat:auto, the node waits for AutoNAT to provide a reachable address or a relay address.
     # The Mix lookup will not be performed while the mixAddr value is mixUnsetMultiAddr().
     mixAddr = mixUnsetMultiAddr()
@@ -133,7 +134,6 @@ proc enableMix(
   await mixProto.start()
   switch.mount(mixProto)
 
-  switch.peerInfo.addressMappers.add(mixProto.addressMapper())
   (mixProto, relayPool)
 
 proc startMixTransport*(
@@ -162,6 +162,12 @@ proc startMixTransport*(
     )
     s.storageNode.discovery.mixPeerTransport = mixPeerTransport
 
+proc removeMixMapper(self: StorageServer) =
+  let p = self.storageNode.switch.peerInfo
+  if not self.mixMapper.isNil:
+    p.addressMappers.keepItIf(it != self.mixMapper)
+    self.mixMapper = nil
+
 proc start*(self: StorageServer) {.async.} =
   if self.isStarted:
     warn "Storage server already started, skipping"
@@ -185,6 +191,10 @@ proc start*(self: StorageServer) {.async.} =
     self.storageNode.switch.peerInfo.announcedAddrs =
       @[getMultiAddrWithIpAndTcpPort(self.config.nat.extIp, self.config.listenPort)]
 
+  defer:
+    if not self.isStarted:
+      self.removeMixMapper()
+
   await self.storageNode.switch.start()
 
   var realPort = Port(0)
@@ -206,8 +216,10 @@ proc start*(self: StorageServer) {.async.} =
     # For example, we want to make sure that relay servers will
     # contain only the extIp, no private addresses.
     peerInfo.announcedAddrs = @[extIpAddr]
-    # We force the update to take in consideration the announcedAddrs
-    await peerInfo.update()
+    # We force the update to take in consideration the announcedAddrs.
+    # A Mix node updates once below, after it adds its Mix address.
+    if not (self.config.mixEnabled or self.config.dhtProxyServer):
+      await peerInfo.update()
 
   if self.config.dhtProxyServer:
     let
@@ -230,6 +242,13 @@ proc start*(self: StorageServer) {.async.} =
       relayPool.keys.toSeq
     )
 
+    if self.config.nat.hasExtIp:
+      peerInfo.announcedAddrs =
+        peerInfo.announcedAddrs.withMixAddress(mixProto, peerInfo.addressPolicy)
+    else:
+      self.mixMapper = mixProto.addressMapper(peerInfo.addressPolicy)
+      peerInfo.addressMappers.add(self.mixMapper)
+    await peerInfo.update()
     await self.startMixTransport(mixProto)
 
   if self.natMapper.isSome:
@@ -240,21 +259,6 @@ proc start*(self: StorageServer) {.async.} =
     self.natMapper.get.tcpPort = realPort
 
   await self.storageNode.start()
-
-  # Address mapping chains are skipped when we use extip, so
-  # we need to derive the mix address manually. We need to wait
-  # until AFTER storageNode.start as otherwise we'll see an
-  # uninitialized mix address.
-  if not self.storageNode.discovery.mixProto.isNil and self.config.nat.hasExtIp:
-    let
-      mixProto = self.storageNode.discovery.mixProto
-      mixAddress = mixProto.localMixPubInfo.flatMap(toMixAddress)
-    if mixAddress.isErr:
-      error "Failed to derive mix address", err = mixAddress.error
-    else:
-      peerInfo.announcedAddrs.add(mixAddress.get)
-      # Refresh peerInfo to reflect the newly announced mix address.
-      await peerInfo.update()
 
   if self.config.nat.hasExtIp:
     self.storageNode.discovery.startAdvertisingServices()
@@ -330,6 +334,10 @@ proc stop*(s: StorageServer) {.async.} =
       await s.storageNode.engine.detach(DownloadTransport.Mix)
       s.mixTransport = nil
 
+  # The services stopped below update the peer record. Without the mapper,
+  # those updates cannot publish a Mix address for the stopped transport.
+  s.removeMixMapper()
+
   proc stopSwitch(): Future[void] {.async: (raises: [CancelledError]).} =
     # We can't use withTimeout as it waits for cancellation of the wrapped future,
     # and the part of switch.stop that takes time is blocked on a noCancel.
@@ -380,6 +388,9 @@ proc stop*(s: StorageServer) {.async.} =
     )
 
 proc close*(s: StorageServer) {.async.} =
+  if not s.mixAddressObserver.isNil:
+    s.storageNode.switch.peerInfo.removeObserver(s.mixAddressObserver)
+    s.mixAddressObserver = nil
   var futures = @[s.storageNode.close(), s.repoStore.close()]
 
   let res = await noCancel allDone[void](futures)
@@ -764,7 +775,7 @@ proc new*(
       )
       .expect("Should create rest server!")
 
-  StorageServer(
+  result = StorageServer(
     config: config,
     storageNode: storageNode,
     restServer: restServer,
@@ -785,3 +796,9 @@ proc new*(
     bootstrapDials: Future[void].Raising([CancelledError])(),
     mixTransport: nil,
   )
+
+  # PeerInfo calls observers synchronously in registration order after signing.
+  # Register before callers or switch services can subscribe to address changes.
+  if config.mixEnabled or config.dhtProxyServer:
+    result.mixAddressObserver = discovery.mixAddressObserver()
+    switch.peerInfo.addObserver(result.mixAddressObserver)
