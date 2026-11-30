@@ -482,32 +482,42 @@ asyncchecksuite "NAT - mapped address resolution":
     check toAddrSource(MappingProtocol.Direct) == AddrSource.PortMapped
     check toAddrSource(MappingProtocol.Unknown) == AddrSource.PortMapped
 
-  test "resolveMappedAddressWithOrigin uses public externalHost directly when observations match or are absent":
+  test "resolveMappedAddresses uses public externalHost alone when observations match or are absent":
     let sw = newAddressManagedSwitch()
     await sw.start()
     defer:
       await sw.stop()
 
-    let expected = some(
-      ResolvedMappedAddr(
-        address: MultiAddress.init("/ip4/1.2.3.4/tcp/49152").expect("valid"),
-        origin: MappedAddressOrigin.Router,
-      )
+    let expected = MappedAddressCandidates(
+      router: some(MultiAddress.init("/ip4/1.2.3.4/tcp/49152").expect("valid")),
+      observed: none(MultiAddress),
     )
 
     # No peer observations yet
-    check resolveMappedAddressWithOrigin("1.2.3.4", Port(49152), sw.addressManager) ==
-      expected
+    check resolveMappedAddresses("1.2.3.4", Port(49152), sw.addressManager) == expected
     # Whitespace-padded externalHost is trimmed
-    check resolveMappedAddressWithOrigin("  1.2.3.4  ", Port(49152), sw.addressManager) ==
+    check resolveMappedAddresses("  1.2.3.4  ", Port(49152), sw.addressManager) ==
       expected
 
-    # Matching peer observation preserves Router origin
+    # Matching peer observation avoids duplicate observed candidate
     sw.addPublicObservation("1.2.3.4")
-    check resolveMappedAddressWithOrigin("1.2.3.4", Port(49152), sw.addressManager) ==
-      expected
+    check resolveMappedAddresses("1.2.3.4", Port(49152), sw.addressManager) == expected
 
-  test "resolveMappedAddressWithOrigin prefers differing observed IPv4 over stale externalHost":
+  test "resolveMappedAddresses offers both router and differing observed IPv4 side-by-side":
+    let sw = newAddressManagedSwitch()
+    await sw.start()
+    defer:
+      await sw.stop()
+
+    sw.addPublicObservation("8.8.8.8")
+    let resolved = resolveMappedAddresses("1.2.3.4", Port(49152), sw.addressManager)
+    check resolved ==
+      MappedAddressCandidates(
+        router: some(MultiAddress.init("/ip4/1.2.3.4/tcp/49152").expect("valid")),
+        observed: some(MultiAddress.init("/ip4/8.8.8.8/tcp/49152").expect("valid")),
+      )
+
+  test "resolveMappedAddresses keeps public IPv6 externalHost router-only even with IPv4 observation":
     let sw = newAddressManagedSwitch()
     await sw.start()
     defer:
@@ -515,35 +525,15 @@ asyncchecksuite "NAT - mapped address resolution":
 
     sw.addPublicObservation("8.8.8.8")
     let resolved =
-      resolveMappedAddressWithOrigin("1.2.3.4", Port(49152), sw.addressManager)
+      resolveMappedAddresses("2606:4700:4700::1111", Port(49152), sw.addressManager)
     check resolved ==
-      some(
-        ResolvedMappedAddr(
-          address: MultiAddress.init("/ip4/8.8.8.8/tcp/49152").expect("valid"),
-          origin: MappedAddressOrigin.Observed,
-        )
+      MappedAddressCandidates(
+        router:
+          some(MultiAddress.init("/ip6/2606:4700:4700::1111/tcp/49152").expect("valid")),
+        observed: none(MultiAddress),
       )
 
-  test "resolveMappedAddressWithOrigin uses public IPv6 externalHost directly even with IPv4 observation":
-    let sw = newAddressManagedSwitch()
-    await sw.start()
-    defer:
-      await sw.stop()
-
-    sw.addPublicObservation("8.8.8.8")
-    let resolved = resolveMappedAddressWithOrigin(
-      "2606:4700:4700::1111", Port(49152), sw.addressManager
-    )
-    check resolved ==
-      some(
-        ResolvedMappedAddr(
-          address:
-            MultiAddress.init("/ip6/2606:4700:4700::1111/tcp/49152").expect("valid"),
-          origin: MappedAddressOrigin.Router,
-        )
-      )
-
-  test "resolveMappedAddress falls back to observed public IP behind double NAT":
+  test "resolveMappedAddresses falls back to observed public IP behind double NAT":
     let sw = newAddressManagedSwitch()
     await sw.start()
     defer:
@@ -552,66 +542,63 @@ asyncchecksuite "NAT - mapped address resolution":
     sw.addPublicObservation("8.8.8.8")
 
     # RFC1918 private WAN IP on inner router (e.g. ISP DMZ -> UniFi WAN)
-    check resolveMappedAddressWithOrigin(
-      "192.168.30.100", Port(49152), sw.addressManager
-    ) ==
-      some(
-        ResolvedMappedAddr(
-          address: MultiAddress.init("/ip4/8.8.8.8/tcp/49152").expect("valid"),
-          origin: MappedAddressOrigin.Observed,
-        )
+    check resolveMappedAddresses("192.168.30.100", Port(49152), sw.addressManager) ==
+      MappedAddressCandidates(
+        router: none(MultiAddress),
+        observed: some(MultiAddress.init("/ip4/8.8.8.8/tcp/49152").expect("valid")),
       )
 
     # CGNAT RFC6598 WAN IP
-    check resolveMappedAddressWithOrigin("100.64.1.2", Port(8500), sw.addressManager) ==
-      some(
-        ResolvedMappedAddr(
-          address: MultiAddress.init("/ip4/8.8.8.8/tcp/8500").expect("valid"),
-          origin: MappedAddressOrigin.Observed,
-        )
+    check resolveMappedAddresses("100.64.1.2", Port(8500), sw.addressManager) ==
+      MappedAddressCandidates(
+        router: none(MultiAddress),
+        observed: some(MultiAddress.init("/ip4/8.8.8.8/tcp/8500").expect("valid")),
       )
 
     # Link-local RFC3927 IPv4 and link-local IPv6
-    check resolveMappedAddressWithOrigin("169.254.1.2", Port(8500), sw.addressManager) ==
-      some(
-        ResolvedMappedAddr(
-          address: MultiAddress.init("/ip4/8.8.8.8/tcp/8500").expect("valid"),
-          origin: MappedAddressOrigin.Observed,
-        )
+    check resolveMappedAddresses("169.254.1.2", Port(8500), sw.addressManager) ==
+      MappedAddressCandidates(
+        router: none(MultiAddress),
+        observed: some(MultiAddress.init("/ip4/8.8.8.8/tcp/8500").expect("valid")),
       )
-    check resolveMappedAddressWithOrigin("fe80::1", Port(8500), sw.addressManager) ==
-      some(
-        ResolvedMappedAddr(
-          address: MultiAddress.init("/ip4/8.8.8.8/tcp/8500").expect("valid"),
-          origin: MappedAddressOrigin.Observed,
-        )
+    check resolveMappedAddresses("fe80::1", Port(8500), sw.addressManager) ==
+      MappedAddressCandidates(
+        router: none(MultiAddress),
+        observed: some(MultiAddress.init("/ip4/8.8.8.8/tcp/8500").expect("valid")),
       )
 
     # Empty or unparseable externalHost
-    check resolveMappedAddress("", Port(8500), sw.addressManager) ==
-      some(MultiAddress.init("/ip4/8.8.8.8/tcp/8500").expect("valid"))
-    check resolveMappedAddress("not-an-ip", Port(8500), sw.addressManager) ==
-      some(MultiAddress.init("/ip4/8.8.8.8/tcp/8500").expect("valid"))
+    let expected8500 = MappedAddressCandidates(
+      router: none(MultiAddress),
+      observed: some(MultiAddress.init("/ip4/8.8.8.8/tcp/8500").expect("valid")),
+    )
+    check resolveMappedAddresses("", Port(8500), sw.addressManager) == expected8500
+    check resolveMappedAddresses("not-an-ip", Port(8500), sw.addressManager) ==
+      expected8500
 
-  test "resolveMappedAddress skips private externalHost when no public IP is observed":
+  test "resolveMappedAddresses skips private externalHost when no public IP is observed":
     let sw = newAddressManagedSwitch()
     await sw.start()
     defer:
       await sw.stop()
 
-    check resolveMappedAddress("192.168.30.100", Port(49152), sw.addressManager).isNone
+    let empty = MappedAddressCandidates()
+    check resolveMappedAddresses("192.168.30.100", Port(49152), sw.addressManager) ==
+      empty
 
     # Private LAN observation must not be treated as a public IP either
     sw.addPublicObservation("10.0.0.5")
-    check resolveMappedAddress("192.168.30.100", Port(49152), sw.addressManager).isNone
+    check resolveMappedAddresses("192.168.30.100", Port(49152), sw.addressManager) ==
+      empty
 
-  test "resolveMappedAddress returns none for port 0":
+  test "resolveMappedAddresses returns none for port 0":
     let sw = newAddressManagedSwitch()
     await sw.start()
     defer:
       await sw.stop()
 
-    check resolveMappedAddress("1.2.3.4", Port(0), sw.addressManager).isNone
+    check resolveMappedAddresses("1.2.3.4", Port(0), sw.addressManager) ==
+      MappedAddressCandidates()
 
 asyncchecksuite "NAT reaction - feeding mapped address to AddressManager":
   var sw: Switch
@@ -965,7 +952,7 @@ asyncchecksuite "NAT reaction - feeding mapped address to AddressManager":
     check eventually(disc.isServerMode())
     check expectedAddr in sw.peerInfo.addrs
 
-  test "ISP IP change on a live mapping prefers the new observed IPv4 and confirms it":
+  test "ISP IP change on a live mapping confirms the new observed IPv4 while retiring the stale router address":
     let listenPort = getTcpPort(sw.peerInfo.listenAddrs[0]).get()
     let extPort =
       if listenPort == Port(49152):
@@ -1001,8 +988,14 @@ asyncchecksuite "NAT reaction - feeding mapped address to AddressManager":
     sw.addressManager.verifier = verifier
 
     check eventually(sw.addressManager.reachability() == NetworkReachability.Reachable)
+    check eventually(not autoRelay.isRunning)
+    check eventually(disc.isServerMode())
     check oldAddr in sw.peerInfo.addrs
     check sw.findCandidate(oldAddr).get.sources == {AddrSource.Upnp}
+
+    # Let the Reachable notification's verifyCandidates pass unwind so
+    # triggerVerification() below is not ignored while `verifying` is still true.
+    await sleepAsync(20.milliseconds)
 
     # ISP rotates the WAN IP while the router's port mapping stays live with
     # its cached externalHost = "1.2.3.4". Two distinct peers observe 5.6.7.8.
@@ -1011,8 +1004,8 @@ asyncchecksuite "NAT reaction - feeding mapped address to AddressManager":
     sw.addPublicObservation("5.6.7.8")
 
     # Next verification pass sees oldAddr unreachable and flips Reachable -> NotReachable.
-    # NatPortMapper must switch to observed 5.6.7.8:extPort (under Identify) and trigger
-    # an immediate verification pass to confirm it.
+    # NatPortMapper offers observed 5.6.7.8:extPort (under Identify) beside the stale
+    # router address and triggers an immediate verification pass to confirm it.
     sw.addressManager.triggerVerification()
 
     check eventually(newAddr in sw.addressManager.confirmedAddrs())
@@ -1021,7 +1014,10 @@ asyncchecksuite "NAT reaction - feeding mapped address to AddressManager":
     check eventually(disc.isServerMode())
     check newAddr in sw.peerInfo.addrs
     check oldAddr notin sw.peerInfo.addrs
-    check sw.findCandidate(oldAddr).isNone
+    let oldCandidate = sw.findCandidate(oldAddr)
+    check oldCandidate.isSome
+    check oldCandidate.get.sources == {AddrSource.Upnp}
+    check oldCandidate.get.state == AddrState.Unreachable
     let newCandidate = sw.findCandidate(newAddr)
     check newCandidate.isSome
     check newCandidate.get.sources == {AddrSource.Identify}
@@ -1195,3 +1191,260 @@ asyncchecksuite "NAT reaction - feeding mapped address to AddressManager":
     await sleepAsync(150.milliseconds)
     check mappedAddr notin verifier.probed
     check sw.findCandidate(mappedAddr).isNone
+
+  test "production AutonatV2Service with Mix keeps confirmed remapped port instead of unverified Autonat listen-port guess":
+    let circuitAddr = MultiAddress
+      .init(
+        "/ip4/5.6.7.8/tcp/4002/p2p/16Uiu2HAmQu456Ae52JqPuqog6wCex47LLvNY8oHMBC4GRRtaStHs/p2p-circuit"
+      )
+      .expect("valid")
+
+    var nodeInfo = MixNodeInfo.generateRandom(0, Rng.instance().libp2pRng)
+    nodeInfo.multiAddr = mixUnsetMultiAddr()
+    let
+      mixPeerId = nodeInfo.peerId
+      mixKey = PrivateKey(scheme: Secp256k1, skkey: nodeInfo.libp2pPrivKey)
+      mixSw = SwitchBuilder
+        .new()
+        .withRng(Rng.instance().libp2pRng)
+        .withPrivateKey(mixKey)
+        .withAddresses(@[MultiAddress.init("/ip4/127.0.0.1/tcp/0").expect("valid")])
+        .withAddressManager(AddressManagerConfig(minCount: 1))
+        .withAddressPolicy(dialableMixAddressPolicy)
+        .withTcpTransport({ServerFlags.ReuseAddr})
+        .withNoise()
+        .withYamux()
+        .build()
+
+    await mixSw.start()
+    defer:
+      await mixSw.stop()
+
+    let
+      listenPort = getTcpPort(mixSw.peerInfo.listenAddrs[0]).get()
+      extPort =
+        if listenPort == Port(49152):
+          Port(49153)
+        else:
+          Port(49152)
+      mappedAddr = MultiAddress.init("/ip4/1.2.3.4/tcp/" & $extPort).expect("valid")
+      autonatGuessAddr =
+        MultiAddress.init("/ip4/1.2.3.4/tcp/" & $listenPort).expect("valid")
+      mixDisc = Discovery.new(mixSw, isServer = false)
+      mixProto = MixProtocol.new(nodeInfo, mixSw)
+      mixRelay = AutoRelayService.new(
+        1, relayClientModule.RelayClient.new(), nil, Rng.instance().libp2pRng
+      )
+    defer:
+      if mixRelay.isRunning:
+        await mixRelay.stop(mixSw)
+
+    mixDisc.mixProto = mixProto
+    mixSw.peerInfo.addressMappers.add(
+      mixProto.addressMapper(mixSw.peerInfo.addressPolicy, mixSw.addressManager)
+    )
+    mixSw.peerInfo.addObserver(mixDisc.mixAddressObserver())
+
+    var relayAddrs: seq[MultiAddress] = @[circuitAddr]
+    let relayMapper: AddressMapper = proc(
+        listenAddrs: seq[MultiAddress]
+    ): Future[seq[MultiAddress]] {.async: (raises: [CancelledError]).} =
+      listenAddrs & relayAddrs
+    mixSw.addressManager.addMapper(relayMapper, AddrSource.Circuit)
+
+    let verifier = MockVerifier(confirmed: [mappedAddr].toHashSet)
+    let mapper = MockMapNatPortMapper(
+      live: true,
+      tcpResult: mappingOk(
+        cint(1),
+        extPort.uint16,
+        externalHost = "1.2.3.4",
+        protocol = MappingProtocol.UPnP,
+      ),
+    )
+    defer:
+      mapper.stop()
+
+    # Production AutonatV2Service config: enableAddressMapper defaults to true.
+    let autonatService = autonatv2ServiceModule.AutonatV2Service.new(
+      mixSw.rng,
+      config = autonatv2ServiceModule.AutonatV2ServiceConfig.new(
+        scheduleInterval = Opt.some(1.hours), enableDialableCandidates = true
+      ),
+    )
+    discard autonatService.reachabilityObservers.add(
+      proc(
+          networkReachability: NetworkReachability,
+          confidence: Opt[float],
+          addrs: Opt[MultiAddress],
+      ) {.async: (raises: [CancelledError]).} =
+        await mapper.handleNatStatus(
+          networkReachability, addrs, mixDisc, mixSw, mixRelay
+        )
+    )
+    await autonatService.start(mixSw)
+    defer:
+      await autonatService.stop(mixSw)
+
+    proc mixEndpoints(addrs: seq[MultiAddress]): seq[string] =
+      for address in addrs:
+        if address.isMTAddress():
+          let info = MixPubInfo.fromMixAddress(address, Opt.some(mixPeerId)).expect(
+              "a MixTransport address of this node"
+            )
+          result.add($info.multiAddr)
+
+    # Relay is adopted initially while the node is not yet directly reachable.
+    check mixEndpoints(mixSw.peerInfo.addrs) == @[$circuitAddr]
+    check $mixProto.localMixPubInfo.tryGet().multiAddr == $circuitAddr
+
+    mixSw.addPublicObservation("1.2.3.4")
+    mixSw.addressManager.verifier = verifier
+
+    check eventually(
+      mixSw.addressManager.reachability() == NetworkReachability.Reachable
+    )
+    check eventually(mappedAddr in mixSw.addressManager.confirmedAddrs())
+    check eventually(circuitAddr notin mixSw.peerInfo.addrs)
+
+    # AutonatV2Service's own addressMapper adds <publicIP>:<listenPort> as
+    # {Autonat}, Unverified ahead of the confirmed {Upnp} mappedAddr.
+    let autonatCandidate = mixSw.findCandidate(autonatGuessAddr)
+    check autonatCandidate.isSome
+    check AddrSource.Autonat in autonatCandidate.get.sources
+    check autonatCandidate.get.state == AddrState.Unverified
+
+    # Mix must adopt the confirmed remapped port, never the unverified Autonat guess.
+    check mixEndpoints(mixSw.peerInfo.addrs) == @[$mappedAddr]
+    check $mixProto.localMixPubInfo.tryGet().multiAddr == $mappedAddr
+
+  test "fresh public router externalHost confirms despite stale differing observations":
+    let listenPort = getTcpPort(sw.peerInfo.listenAddrs[0]).get()
+    let extPort =
+      if listenPort == Port(49152):
+        Port(49153)
+      else:
+        Port(49152)
+    let routerAddr = MultiAddress.init("/ip4/5.6.7.8/tcp/" & $extPort).expect("valid")
+    let staleObservedAddr =
+      MultiAddress.init("/ip4/1.2.3.4/tcp/" & $extPort).expect("valid")
+    let verifier = MockVerifier(confirmed: [routerAddr].toHashSet)
+    let mapper = MockMapNatPortMapper(
+      live: true,
+      tcpResult: mappingOk(
+        cint(1),
+        extPort.uint16,
+        externalHost = "5.6.7.8",
+        protocol = MappingProtocol.UPnP,
+      ),
+    )
+    defer:
+      mapper.stop()
+
+    sw.addressManager.deriveIdentifyCandidates = true
+    sw.addressManager.verifyInterval = 1.hours
+    # Stale observations remain in AddressManager's ring buffer after an ISP IP change.
+    sw.addPublicObservation("1.2.3.4")
+    sw.addPublicObservation("1.2.3.4")
+
+    sw.addressManager.onReachabilityChange = proc(
+        reachability: NetworkReachability
+    ) {.async: (raises: [CancelledError]).} =
+      await mapper.handleNatStatus(
+        reachability, Opt.none(MultiAddress), disc, sw, autoRelay
+      )
+
+    sw.addressManager.verifier = verifier
+
+    check eventually(sw.addressManager.reachability() == NetworkReachability.Reachable)
+    check eventually(not autoRelay.isRunning)
+    check eventually(disc.isServerMode())
+    check routerAddr in verifier.probed
+    check routerAddr in sw.addressManager.confirmedAddrs()
+    check routerAddr in sw.peerInfo.addrs
+    check staleObservedAddr notin sw.peerInfo.addrs
+    let routerCandidate = sw.findCandidate(routerAddr)
+    check routerCandidate.isSome
+    check routerCandidate.get.sources == {AddrSource.Upnp}
+
+  test "differing observed IP that never verifies does not suppress a valid router-reported address":
+    let extPort = Port(49152)
+    let routerAddr = MultiAddress.init("/ip4/1.2.3.4/tcp/49152").expect("valid")
+    let observedAddr = MultiAddress.init("/ip4/5.6.7.8/tcp/49152").expect("valid")
+    let verifier = MockVerifier(confirmed: [routerAddr].toHashSet)
+    let mapper = MockMapNatPortMapper(
+      live: true,
+      tcpResult: mappingOk(
+        cint(1),
+        extPort.uint16,
+        externalHost = "1.2.3.4",
+        protocol = MappingProtocol.UPnP,
+      ),
+    )
+    defer:
+      mapper.stop()
+
+    sw.addressManager.deriveIdentifyCandidates = true
+    sw.addressManager.verifyInterval = 1.hours
+    # Single peer reports a differing IP (e.g. split-tunnel VPN or low-quorum minCount=1).
+    sw.addPublicObservation("5.6.7.8")
+
+    sw.addressManager.onReachabilityChange = proc(
+        reachability: NetworkReachability
+    ) {.async: (raises: [CancelledError]).} =
+      await mapper.handleNatStatus(
+        reachability, Opt.none(MultiAddress), disc, sw, autoRelay
+      )
+
+    sw.addressManager.verifier = verifier
+
+    check eventually(sw.addressManager.reachability() == NetworkReachability.Reachable)
+    check eventually(not autoRelay.isRunning)
+    check eventually(disc.isServerMode())
+    check routerAddr in verifier.probed
+    check observedAddr in verifier.probed
+    check routerAddr in sw.addressManager.confirmedAddrs()
+    check observedAddr notin sw.addressManager.confirmedAddrs()
+    check routerAddr in sw.peerInfo.addrs
+    check observedAddr notin sw.peerInfo.addrs
+
+  test "stop removes both sole-source router and observed candidates while preserving shared candidates":
+    let routerAddr = MultiAddress.init("/ip4/1.2.3.4/tcp/49152").expect("valid")
+    let observedAddr = MultiAddress.init("/ip4/5.6.7.8/tcp/49152").expect("valid")
+    let mapper = MockMapNatPortMapper(
+      live: true, tcpResult: mappingOk(cint(1), 49152, externalHost = "1.2.3.4")
+    )
+
+    sw.addPublicObservation("5.6.7.8")
+    await mapper.handleNatStatus(
+      NotReachable, Opt.none(MultiAddress), disc, sw, autoRelay
+    )
+
+    check sw.findCandidate(routerAddr).isSome
+    check sw.findCandidate(routerAddr).get.sources == {AddrSource.Upnp}
+    check sw.findCandidate(observedAddr).isSome
+    check sw.findCandidate(observedAddr).get.sources == {AddrSource.Identify}
+
+    mapper.stop()
+
+    check AddrSource.Upnp notin sw.addressManager.mapperSources()
+    check AddrSource.Identify notin sw.addressManager.mapperSources()
+    check sw.findCandidate(routerAddr).isNone
+    check sw.findCandidate(observedAddr).isNone
+
+    # If another source also owns one of the candidates, stop must leave it intact.
+    let sharedMapper = MockMapNatPortMapper(
+      live: true, tcpResult: mappingOk(cint(2), 49152, externalHost = "1.2.3.4")
+    )
+    discard sw.addressManager.add(routerAddr, AddrSource.ExplicitIp)
+    await sharedMapper.handleNatStatus(
+      NotReachable, Opt.none(MultiAddress), disc, sw, autoRelay
+    )
+    check sw.findCandidate(routerAddr).get.sources ==
+      {AddrSource.ExplicitIp, AddrSource.Upnp}
+    check sw.findCandidate(observedAddr).get.sources == {AddrSource.Identify}
+
+    sharedMapper.stop()
+
+    check sw.findCandidate(routerAddr).isSome
+    check sw.findCandidate(observedAddr).isNone

@@ -54,23 +54,25 @@ proc pickMixCompatibleMultiAddr*(addrs: openArray[MultiAddress]): Opt[MultiAddre
 
   Opt.none(MultiAddress)
 
-const UnverifiedNatSources =
-  {AddrSource.Upnp, AddrSource.NatPmp, AddrSource.PortMapped, AddrSource.Identify}
+const ImmediatelyEligibleMixSources =
+  {AddrSource.Listen, AddrSource.Announced, AddrSource.ExplicitIp, AddrSource.Circuit}
 
-proc isUnconfirmedNatCandidate(
+proc isUnconfirmedCandidate(
     addressManager: AddressManager, endpoint: MultiAddress
 ): bool =
-  ## True when `endpoint` is tracked by `addressManager` solely from NAT port
-  ## mapping or Identify observations and has not yet been confirmed by AutoNAT.
-  ## Direct `Listen`/`Announced`/`ExplicitIp` addresses and `Circuit` relays
-  ## remain immediately eligible for Mix.
+  ## True when `endpoint` is tracked by `addressManager` without
+  ## `AddrState.Confirmed` and has no immediately eligible source
+  ## (`Listen`, `Announced`, `ExplicitIp`, or `Circuit`).
+  ##
+  ## This gates `Autonat`, `Upnp`, `NatPmp`, `PortMapped`, `Identify`, and any
+  ## future libp2p source until AutoNAT confirms reachability.
   if addressManager.isNil:
     return false
   for candidate in addressManager.candidates():
     if candidate.address == endpoint:
       return
-        candidate.state != AddrState.Confirmed and candidate.sources != {} and
-        candidate.sources <= UnverifiedNatSources
+        candidate.state != AddrState.Confirmed and
+        (candidate.sources * ImmediatelyEligibleMixSources == {})
   false
 
 proc withMixAddress*(
@@ -81,10 +83,10 @@ proc withMixAddress*(
 ): seq[MultiAddress] =
   ## Expansion may be speculative. Only the signed record changes the live endpoint.
   ##
-  ## When `addressManager` is provided (e.g. under `--nat=auto`), NAT-mapped
-  ## and peer-observed endpoints must be confirmed by AutoNAT before Mix adopts
-  ## them, while direct listen/explicit addresses and circuit relays remain
-  ## eligible.
+  ## When `addressManager` is provided (e.g. under `--nat=auto`), any tracked
+  ## candidate without an immediately eligible source (`Listen`, `Announced`,
+  ## `ExplicitIp`, or `Circuit`) must be `AddrState.Confirmed` before Mix adopts
+  ## it, while those direct/relay sources remain immediately eligible.
   ##
   ## The live endpoint is kept while `addrs` still offers it. libp2p does not
   ## order relay addresses, so a newly reserved relay can come first: moving to
@@ -98,7 +100,7 @@ proc withMixAddress*(
     if not policy.accepts(endpoint) or not endpoint.isDialableMA() or
         pickMixCompatibleMultiAddr([endpoint]).isNone or
         multiAddrToBytes(info.peerId, endpoint).isErr or
-        addressManager.isUnconfirmedNatCandidate(endpoint):
+        addressManager.isUnconfirmedCandidate(endpoint):
       continue
     if endpoint == info.multiAddr:
       chosen = Opt.some(endpoint)

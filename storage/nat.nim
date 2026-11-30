@@ -40,13 +40,9 @@ const
   VerifyTriggerDelay = 50.milliseconds
 
 type
-  MappedAddressOrigin* = enum
-    Router
-    Observed
-
-  ResolvedMappedAddr* = object
-    address*: MultiAddress
-    origin*: MappedAddressOrigin
+  MappedAddressCandidates* = object
+    router*: Option[MultiAddress]
+    observed*: Option[MultiAddress]
 
   PortMapping* = object
     tcpMappingId: cint
@@ -67,9 +63,10 @@ type
     routerAddressMapper: AddressMapper
     observedAddressMapper: AddressMapper
     routerMapperSource: Option[AddrSource]
-    lastMappedAddr: Option[MultiAddress]
-    lastMappedSource: Option[AddrSource]
-    lastTriggeredAddr: Option[MultiAddress]
+    lastRouterAddr: Option[MultiAddress]
+    lastObservedAddr: Option[MultiAddress]
+    lastTriggeredRouterAddr: Option[MultiAddress]
+    lastTriggeredObservedAddr: Option[MultiAddress]
     verifyTriggerFut: Future[void].Raising([])
 
 func toAddrSource*(protocol: MappingProtocol): AddrSource =
@@ -81,76 +78,46 @@ func toAddrSource*(protocol: MappingProtocol): AddrSource =
   of MappingProtocol.PCP, MappingProtocol.Direct, MappingProtocol.Unknown:
     AddrSource.PortMapped
 
-proc resolveMappedAddressWithOrigin*(
+proc resolveMappedAddresses*(
     externalHost: string, externalPort: Port, addressManager: AddressManager
-): Option[ResolvedMappedAddr] =
-  ## Builds a public TCP multiaddress for a router port mapping and records
-  ## whether the IP came from the router (`Router`) or from peer Identify
-  ## observations (`Observed`).
+): MappedAddressCandidates =
+  ## Resolves public TCP multiaddress candidates for a router port mapping.
   ##
-  ## Note: the `addressManager.externalAddrFor` fallback/override is IPv4-only.
-  ## A globally routable IPv6 `externalHost` is always used directly.
-  ## For IPv4, when `addressManager` has a public observed IPv4 that differs
-  ## from a cached `externalHost` (e.g. after an ISP IP rotation on a live
-  ## mapping) or when `externalHost` is non-public/empty/unparseable (e.g.
-  ## behind double NAT where the inner router reports a private WAN IP), the
-  ## observed IPv4 is combined with `externalPort` and tagged `Observed` so
-  ## `AddressManager` keeps it under `AddrSource.Identify` until AutoNAT
-  ## confirms it. Otherwise, a globally routable `externalHost` is used directly
-  ## with origin `Router`.
+  ## - `router`: populated whenever `externalHost` parses as a globally routable
+  ##   IPv4 or IPv6 address (combined with `externalPort`).
+  ## - `observed`: populated (IPv4-only) whenever `addressManager` has a globally
+  ##   routable observed IPv4 and either `externalHost` is non-public/empty/
+  ##   unparseable (e.g. behind double NAT where the inner router reports a
+  ##   private WAN IP) or `externalHost` is a differing public IPv4 (e.g. after
+  ##   an ISP IP rotation on a live mapping, split-tunnel VPN, or stale peer
+  ##   observations). A public IPv6 `externalHost` stays router-only.
+  ##
+  ## When both candidates exist, they are offered side-by-side (router under the
+  ## port-mapping protocol source, observed under `AddrSource.Identify`) so
+  ## AutoNAT decides which one is reachable.
   if externalPort == Port(0):
-    return none(ResolvedMappedAddr)
+    return
 
-  var
-    routerAddr = none(MultiAddress)
-    routerIsIpv4 = false
-
+  var routerIsIpv4 = false
   let host = externalHost.strip()
   if host.len > 0:
     try:
       let ip = parseIpAddress(host)
       let mapped = getMultiAddrWithIpAndTcpPort(ip, externalPort)
       if mapped.isPublicMA():
-        routerAddr = some(mapped)
+        result.router = some(mapped)
         routerIsIpv4 = ip.family == IpAddressFamily.IPv4
     except ValueError:
       discard
 
-  if routerAddr.isSome and not routerIsIpv4:
-    return some(
-      ResolvedMappedAddr(address: routerAddr.get, origin: MappedAddressOrigin.Router)
-    )
+  if result.router.isSome and not routerIsIpv4:
+    return
 
   if not addressManager.isNil:
     let templateAddr = getMultiAddrWithIpAndTcpPort(UnspecifiedIpv4, externalPort)
     let observed = addressManager.externalAddrFor(templateAddr)
-    if observed.isPublicMA():
-      if routerAddr.isSome and observed == routerAddr.get:
-        return some(
-          ResolvedMappedAddr(
-            address: routerAddr.get, origin: MappedAddressOrigin.Router
-          )
-        )
-      return some(
-        ResolvedMappedAddr(address: observed, origin: MappedAddressOrigin.Observed)
-      )
-
-  if routerAddr.isSome:
-    return some(
-      ResolvedMappedAddr(address: routerAddr.get, origin: MappedAddressOrigin.Router)
-    )
-
-  none(ResolvedMappedAddr)
-
-proc resolveMappedAddress*(
-    externalHost: string, externalPort: Port, addressManager: AddressManager
-): Option[MultiAddress] =
-  ## Convenience wrapper returning only the resolved public TCP multiaddress.
-  ## See `resolveMappedAddressWithOrigin` for IPv4-only observation behavior.
-  resolveMappedAddressWithOrigin(externalHost, externalPort, addressManager).map(
-    proc(r: ResolvedMappedAddr): MultiAddress =
-      r.address
-  )
+    if observed.isPublicMA() and some(observed) != result.router:
+      result.observed = some(observed)
 
 # libplum seams, extracted as methods so tests can override them without I/O.
 
@@ -235,6 +202,17 @@ method mapNatPorts*(
   let pm = m.portMapping.get
   some((pm.activeTcpPort, pm.activeMappingProtocol))
 
+proc removeSoleSourceCandidate(
+    manager: AddressManager, mappedOpt: Option[MultiAddress], source: AddrSource
+) =
+  if mappedOpt.isNone:
+    return
+  let mapped = mappedOpt.get
+  for candidate in manager.candidates():
+    if candidate.address == mapped and candidate.sources == {source}:
+      discard manager.remove(mapped)
+      break
+
 proc unregisterAddressMapper(m: NatPortMapper) =
   if not m.verifyTriggerFut.isNil:
     m.verifyTriggerFut.cancelSoon()
@@ -245,67 +223,69 @@ proc unregisterAddressMapper(m: NatPortMapper) =
       m.addressManager.removeMapper(m.routerAddressMapper)
     if not m.observedAddressMapper.isNil:
       m.addressManager.removeMapper(m.observedAddressMapper)
-    if m.lastMappedAddr.isSome and m.lastMappedSource.isSome:
-      let
-        mapped = m.lastMappedAddr.get
-        source = m.lastMappedSource.get
-      # If no other source owns this candidate, drop it immediately so callers
-      # do not see a stale candidate before the next peerInfo.update() or
-      # during shutdown when peerInfo.update() must not run.
-      for candidate in m.addressManager.candidates():
-        if candidate.address == mapped and candidate.sources == {source}:
-          discard m.addressManager.remove(mapped)
-          break
+    # If no other source owns a candidate, drop it immediately so callers do
+    # not see stale candidates before the next peerInfo.update() or during
+    # shutdown when peerInfo.update() must not run.
+    if m.routerMapperSource.isSome:
+      m.addressManager.removeSoleSourceCandidate(
+        m.lastRouterAddr, m.routerMapperSource.get
+      )
+    m.addressManager.removeSoleSourceCandidate(m.lastObservedAddr, AddrSource.Identify)
 
   m.routerAddressMapper = nil
   m.observedAddressMapper = nil
   m.routerMapperSource = none(AddrSource)
-  m.lastMappedAddr = none(MultiAddress)
-  m.lastMappedSource = none(AddrSource)
-  m.lastTriggeredAddr = none(MultiAddress)
+  m.lastRouterAddr = none(MultiAddress)
+  m.lastObservedAddr = none(MultiAddress)
+  m.lastTriggeredRouterAddr = none(MultiAddress)
+  m.lastTriggeredObservedAddr = none(MultiAddress)
   m.addressManager = nil
 
-proc buildAddressMapper(
-    m: NatPortMapper, targetOrigin: MappedAddressOrigin, mapperSource: AddrSource
-): AddressMapper =
+proc buildRouterAddressMapper(m: NatPortMapper): AddressMapper =
   proc(
       listenAddrs: seq[MultiAddress]
   ): Future[seq[MultiAddress]] {.async: (raises: [CancelledError]).} =
     if m.stopped or m.portMapping.isNone:
-      m.lastMappedAddr = none(MultiAddress)
-      m.lastMappedSource = none(AddrSource)
+      m.lastRouterAddr = none(MultiAddress)
       return listenAddrs
 
     let pm = m.portMapping.get
-    let resolvedOpt = resolveMappedAddressWithOrigin(
-      pm.externalHost, pm.activeTcpPort, m.addressManager
-    )
-    if resolvedOpt.isNone:
-      m.lastMappedAddr = none(MultiAddress)
-      m.lastMappedSource = none(AddrSource)
+    let resolved =
+      resolveMappedAddresses(pm.externalHost, pm.activeTcpPort, m.addressManager)
+    m.lastRouterAddr = resolved.router
+    if resolved.router.isNone or resolved.router.get in listenAddrs:
+      return listenAddrs
+    listenAddrs & @[resolved.router.get]
+
+proc buildObservedAddressMapper(m: NatPortMapper): AddressMapper =
+  proc(
+      listenAddrs: seq[MultiAddress]
+  ): Future[seq[MultiAddress]] {.async: (raises: [CancelledError]).} =
+    if m.stopped or m.portMapping.isNone:
+      m.lastObservedAddr = none(MultiAddress)
       return listenAddrs
 
-    let resolved = resolvedOpt.get
-    if resolved.origin != targetOrigin:
+    let pm = m.portMapping.get
+    let resolved =
+      resolveMappedAddresses(pm.externalHost, pm.activeTcpPort, m.addressManager)
+    m.lastObservedAddr = resolved.observed
+    if resolved.observed.isNone or resolved.observed.get in listenAddrs:
       return listenAddrs
-
-    m.lastMappedAddr = some(resolved.address)
-    m.lastMappedSource = some(mapperSource)
-    if resolved.address in listenAddrs:
-      return listenAddrs
-    listenAddrs & @[resolved.address]
+    listenAddrs & @[resolved.observed.get]
 
 proc registerMappedAddress(
     m: NatPortMapper, switch: Switch, forceVerify = false
 ): Future[bool] {.async: (raises: [CancelledError]).} =
   ## Ensures `switch.addressManager` has mappers for the active port mapping
-  ## and refreshes `peerInfo` so the resolved public address enters
-  ## `AddressManager`'s candidates. Router-reported IPs are tagged with the
-  ## port-mapping protocol (`Upnp`/`NatPmp`/`PortMapped`); peer-observed IPs
-  ## (double NAT or ISP IP change) are tagged `AddrSource.Identify` so they
-  ## stay hidden from `peerInfo.addrs` until AutoNAT confirms them.
-  ## Returns true when an immediate verification pass should probe the mapped
-  ## address.
+  ## and refreshes `peerInfo` so the resolved public candidates enter
+  ## `AddressManager`. Router-reported public IPs are offered under the
+  ## port-mapping protocol (`Upnp`/`NatPmp`/`PortMapped`); differing or
+  ## fallback peer-observed IPv4s (double NAT, ISP IP rotation, split-tunnel
+  ## VPN, stale observations) are offered side-by-side under
+  ## `AddrSource.Identify` so they stay hidden from `peerInfo.addrs` until
+  ## AutoNAT confirms them.
+  ## Returns true when an immediate verification pass should probe newly
+  ## registered or changed candidates.
   if m.stopped or m.portMapping.isNone or switch.addressManager.isNil:
     return false
 
@@ -323,10 +303,8 @@ proc registerMappedAddress(
     m.unregisterAddressMapper()
     m.addressManager = manager
     m.routerMapperSource = some(routerSource)
-    m.routerAddressMapper =
-      m.buildAddressMapper(MappedAddressOrigin.Router, routerSource)
-    m.observedAddressMapper =
-      m.buildAddressMapper(MappedAddressOrigin.Observed, AddrSource.Identify)
+    m.routerAddressMapper = m.buildRouterAddressMapper()
+    m.observedAddressMapper = m.buildObservedAddressMapper()
     manager.addMapper(m.routerAddressMapper, routerSource)
     manager.addMapper(m.observedAddressMapper, AddrSource.Identify)
 
@@ -334,11 +312,22 @@ proc registerMappedAddress(
   if m.stopped:
     return false
 
-  let shouldTrigger =
-    m.lastMappedAddr.isSome and
-    (forceVerify or needsRegister or m.lastMappedAddr != m.lastTriggeredAddr)
+  if m.lastRouterAddr.isNone:
+    m.lastTriggeredRouterAddr = none(MultiAddress)
+  if m.lastObservedAddr.isNone:
+    m.lastTriggeredObservedAddr = none(MultiAddress)
+
+  let
+    hasAnyMapped = m.lastRouterAddr.isSome or m.lastObservedAddr.isSome
+    hasNewRouter =
+      m.lastRouterAddr.isSome and m.lastRouterAddr != m.lastTriggeredRouterAddr
+    hasNewObserved =
+      m.lastObservedAddr.isSome and m.lastObservedAddr != m.lastTriggeredObservedAddr
+    shouldTrigger =
+      hasAnyMapped and (forceVerify or needsRegister or hasNewRouter or hasNewObserved)
   if shouldTrigger:
-    m.lastTriggeredAddr = m.lastMappedAddr
+    m.lastTriggeredRouterAddr = m.lastRouterAddr
+    m.lastTriggeredObservedAddr = m.lastObservedAddr
   shouldTrigger
 
 proc scheduleVerification(m: NatPortMapper, addressManager: AddressManager) =
