@@ -84,40 +84,41 @@ suite "Discovery - Mix local address":
     check $mixProto.localMixPubInfo.tryGet().multiAddr == $mixUnsetMultiAddr()
 
   test "the Mix local address is reported only when it changes":
-    var reports = 0
+    var reports: seq[LogLevel]
     let previousWriter = defaultChroniclesStream.output.writer
     defaultChroniclesStream.output.writer = proc(
         level: LogLevel, message: LogOutputStr
     ) =
-      if "Mix local address updated" in message:
-        inc reports
+      if "Mix local address updated" in message or
+          "No Mix address in signed peer record" in message:
+        reports.add(level)
     defer:
       defaultChroniclesStream.output.writer = previousWriter
 
     # Startup notifications arrive before any Mix address is published.
     publish(@[])
     publish(@[udpAddr])
-    check reports == 0
+    check reports.len == 0
 
     publish(@[directAddr])
-    check reports == 1
+    check reports == @[LogLevel.INFO]
 
     # The same endpoint again, then with an unrelated address beside it.
     publish(@[directAddr])
     publish(@[directAddr, otherAddr])
-    check reports == 1
+    check reports == @[LogLevel.INFO]
     check $mixProto.localMixPubInfo.tryGet().multiAddr == $directAddr
 
     publish(@[otherAddr])
-    check reports == 2
+    check reports == @[LogLevel.INFO, LogLevel.INFO]
     check $mixProto.localMixPubInfo.tryGet().multiAddr == $otherAddr
 
     publish(@[])
-    check reports == 3
+    check reports == @[LogLevel.INFO, LogLevel.INFO, LogLevel.WARN]
     check $mixProto.localMixPubInfo.tryGet().multiAddr == $mixUnsetMultiAddr()
 
     publish(@[])
-    check reports == 3
+    check reports == @[LogLevel.INFO, LogLevel.INFO, LogLevel.WARN]
 
 suite "Discovery - bootstrap addresses":
   let
