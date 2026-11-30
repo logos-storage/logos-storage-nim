@@ -60,7 +60,7 @@ twonodessuite "Names":
     Cid.init(CIDv1, multiCodec("raw"), hash).get
 
   proc newCiKey(): PrivateKey =
-    PrivateKey.random(newRng()[]).get
+    PrivateKey.random(newRng()).get
 
   proc nameKeyOf(ciKey: PrivateKey, label: string): string =
     let ciName = name(ciKey.getPublicKey().get, label).get
@@ -71,21 +71,14 @@ twonodessuite "Names":
   proc runNameRecord(
       ciKey: PrivateKey, cid: Cid
   ): tuple[output: string, exitCode: int] =
-    let
-      repoDir = currentSourcePath().parentDir() / ".." / ".." / ".."
-      keyFile = createTempDir("name-record-key-", "") / "ci.key"
+    let repoDir = currentSourcePath().parentDir() / ".." / ".." / ".."
 
-    writeFile(keyFile, Base64Url.encode(ciKey.getBytes().get()) & "\n")
-    setFilePermissions(keyFile, {fpUserRead, fpUserWrite})
-
-    result = execCmdEx(
-      "build/name_record --key-file " & quoteShell(keyFile) & " --label catalog --cid " &
-        $cid,
+    execCmdEx(
+      "build/name_record --key-file - --label catalog --cid " & $cid,
       options = {},
       workingDir = repoDir,
+      input = Base64Url.encode(ciKey.getBytes().get()) & "\n",
     )
-
-    removeDir(keyFile.parentDir())
 
   proc signedRecord(ciKey: PrivateKey, cid: Cid): string =
     let (output, exitCode) = runNameRecord(ciKey, cid)
@@ -368,11 +361,11 @@ twonodessuite "Names":
     check nameKey == nameKeyOf(ciKey, "catalog")
 
     let refreshed =
-      await client1.refreshNameRaw(nameKey, body = signed["record"].getStr())
+      await client2.refreshNameRaw(nameKey, body = signed["record"].getStr())
 
     check refreshed.status == 204
 
-    let resolved = await client2.resolveNameRaw(nameKey)
+    let resolved = await client1.resolveNameRaw(nameKey)
 
     check resolved.status == 200
 

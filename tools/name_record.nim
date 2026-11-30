@@ -11,10 +11,11 @@
 ##
 ## Run `name_record --help` for a full description of every option.
 
-import std/[json, os, strutils, times]
+import std/[os, strutils, times]
 
 import pkg/libp2p
 import pkg/results
+import pkg/serde/json
 import pkg/stew/base64
 
 import ../storage/naming/publisher
@@ -169,4 +170,7 @@ when isMainModule:
   let signed = sign(nameRecord, privateKey).valueOr:
     fail(error.msg)
 
-  echo $ %*{"nameKey": nameKeyString(signed), "record": Base64Url.encode(signed.encode())}
+  let output =
+    %*{"nameKey": nameKeyString(signed), "record": Base64Url.encode(signed.encode())}
+
+  echo $output
