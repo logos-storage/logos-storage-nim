@@ -8,6 +8,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "../../library/libstorage.h"
+#include "refresh_record.h"
 
 /* Provide realpath on Windows (not available on some MSVC/MinGW setups) */
 #if defined(_WIN32) || defined(_WIN64)
@@ -1140,6 +1141,19 @@ static int get_peer_id(StorageCtx *storage_ctx, char **res)
     return is_resp_ok(r, res);
 }
 
+static int get_spr(StorageCtx *storage_ctx, char **res)
+{
+    Resp *r = alloc_resp();
+
+    if (storage_ctx_spr(storage_ctx, on_str_reply, r) != RET_OK)
+    {
+        free_resp(r);
+        return RET_ERR;
+    }
+
+    return is_resp_ok(r, res);
+}
+
 static int name_publish(StorageCtx *storage_ctx, const char *label, const char *cid, uint64_t seqnum, char **name)
 {
     Resp *r = alloc_resp();
@@ -1158,6 +1172,19 @@ static int name_stop_publishing(StorageCtx *storage_ctx, const char *label)
     Resp *r = alloc_resp();
 
     if (storage_ctx_name_stop_publishing(storage_ctx, label, on_str_reply, r) != RET_OK)
+    {
+        free_resp(r);
+        return RET_ERR;
+    }
+
+    return is_resp_ok(r, NULL);
+}
+
+static int name_refresh(StorageCtx *storage_ctx, const char *name, const char *record)
+{
+    Resp *r = alloc_resp();
+
+    if (storage_ctx_name_refresh(storage_ctx, name, record, on_str_reply, r) != RET_OK)
     {
         free_resp(r);
         return RET_ERR;
@@ -1238,6 +1265,57 @@ int check_name_stop_publishing(StorageCtx *storage_ctx, const char *cid)
     }
 
     return RET_OK;
+}
+
+// A refresh needs a peer that stores the name record, so a second node,
+// bootstrapped on the first one, refreshes it.
+int check_name_refresh(StorageCtx *storage_ctx)
+{
+    char *spr = NULL;
+    char cfg[4096];
+
+    if (get_spr(storage_ctx, &spr) != RET_OK)
+    {
+        fprintf(stderr, "spr failed: %s\n", spr ? spr : "(null)");
+        free(spr);
+        return RET_ERR;
+    }
+
+    int len = snprintf(cfg, sizeof(cfg),
+                       "{\"log-level\":\"WARN\",\"data-dir\":\"./refresh-data-dir\","
+                       "\"nat\":\"extip:127.0.0.1\",\"bootstrap-node\":[\"%s\"]}",
+                       spr);
+
+    free(spr);
+
+    if (len < 0 || (size_t)len >= sizeof(cfg))
+    {
+        fprintf(stderr, "the config of the second node is too long\n");
+        return RET_ERR;
+    }
+
+    StorageCtx *peer_ctx = create_ctx(cfg);
+
+    if (!peer_ctx)
+    {
+        return RET_ERR;
+    }
+
+    if (start(peer_ctx) != RET_OK)
+    {
+        fprintf(stderr, "start of the second node failed\n");
+        storage_ctx_destroy(peer_ctx);
+        return RET_ERR;
+    }
+
+    int ret = name_refresh(peer_ctx, REFRESH_NAME_KEY, REFRESH_RECORD);
+
+    if (cleanup(peer_ctx) != RET_OK)
+    {
+        ret = RET_ERR;
+    }
+
+    return ret;
 }
 
 int check_name_resolve_key(StorageCtx *storage_ctx, const char *cid)
@@ -1466,6 +1544,7 @@ int main(void)
     RUN_TEST(check_advertise(storage_ctx, cid, true));
     RUN_TEST(check_name_resolve(storage_ctx, cid));
     RUN_TEST(check_name_stop_publishing(storage_ctx, cid));
+    RUN_TEST(check_name_refresh(storage_ctx));
     RUN_TEST(check_name_resolve_key(storage_ctx, cid));
     RUN_TEST(check_name_is_key(storage_ctx, cid));
     RUN_TEST(check_delete(storage_ctx, cid));

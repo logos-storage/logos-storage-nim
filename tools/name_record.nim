@@ -30,7 +30,7 @@ Examples:
 
   echo "$KEY" | name_record --key-file - --label catalog --cid "$cid" --seqnum 7
 
-  curl -X POST --data "$record" -H 'Content-Type: text/plain' \
+  curl -sS --fail-with-body -X POST --data "$record" -H 'Content-Type: text/plain' \
     http://<node>/api/storage/v1/names/<nameKey>/refresh
 
 The output is a JSON object on stdout:
@@ -58,11 +58,11 @@ proc fail(message: string) {.noreturn.} =
   quit(QuitFailure)
 
 proc nextValue(params: seq[string], i: var int, flag: string): string =
-  ## The value that follows a value-expecting flag. A lone `-` is a value, any
-  ## other token that starts with `-` is a flag.
+  ## The value that follows a value-expecting flag. It can start with `-`, like
+  ## a label can.
   inc i
 
-  if i >= params.len or (params[i].startsWith("-") and params[i] != "-"):
+  if i >= params.len:
     fail(flag & " requires a value, see --help")
 
   params[i]
@@ -87,16 +87,15 @@ proc readKeyLine(keyFile: string): string =
     return line.strip()
 
   let secure = checkSecureFile(keyFile).valueOr:
-    fail(
-      "cannot check the permissions of '" & keyFile & "': " & $error &
-        ". Does the file exist?"
-    )
+    fail("cannot read the key file '" & keyFile & "': " & ioErrorMsg(error))
 
   if not secure:
-    fail(
-      "the key file '" & keyFile & "' is not safe: only its owner can read and write it. " &
-        "Fix it with: chmod 600 " & keyFile
-    )
+    const message = "' must be readable and writable only by its owner."
+
+    when defined(windows):
+      fail("the key file '" & keyFile & message)
+    else:
+      fail("the key file '" & keyFile & message & " Fix it with: chmod 600 " & keyFile)
 
   try:
     return readFile(keyFile).splitLines()[0].strip()
@@ -113,7 +112,7 @@ proc parsePrivateKey(line: string): PrivateKey =
     fail("the private key is not base64url")
 
   let key = PrivateKey.init(bytes).valueOr:
-    fail("the private key is not a libp2p private key: " & $error)
+    fail("the private key is not a libp2p private key")
 
   if key.scheme != PKScheme.Secp256k1:
     fail("the private key is not a secp256k1 key")
@@ -153,7 +152,7 @@ when isMainModule:
 
   let
     cid = Cid.init(cidText).valueOr:
-      fail("--cid is not a valid CID: " & $error)
+      fail("--cid is not a valid CID")
     privateKey = parsePrivateKey(readKeyLine(keyFile))
     now = getTime().toUnix()
     # Like the publish API: a missing seqnum or 0 means the current time.
