@@ -853,7 +853,7 @@ proc initNamesApi(
       $cid.get(), contentType = "text/plain", headers = headers
     )
 
-  router.api(MethodPost, "/api/storage/v1/names/{nameKey}/refresh") do(
+  router.rawApi(MethodPost, "/api/storage/v1/names/{nameKey}/refresh") do(
     nameKey: string, resp: HttpResponseRef
   ) -> RestApiResponse:
     ## Advertise the signed name record of the body, in base64url, in the DHT.

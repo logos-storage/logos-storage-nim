@@ -84,7 +84,10 @@ asyncchecksuite "Libstorage - names":
       check "invalid name" in res.error
 
   test "refresh refuses a name record that is not base64url":
-    let res = await storage_name_refresh(node, datasetCid(), "not base64url!")
+    let nameKey =
+      (await storage_name_publish(node, "catalog", datasetCid(), 1)).tryGet()
+
+    let res = await storage_name_refresh(node, nameKey, "not base64url!")
 
     check res.isErr
 
@@ -94,7 +97,7 @@ asyncchecksuite "Libstorage - names":
 
   test "refresh refuses a name record that is not valid":
     let
-      privateKey = PrivateKey.random(newRng()[]).get()
+      privateKey = PrivateKey.random(newRng()).get()
       catalogName = name(privateKey.getPublicKey().get(), "catalog").get()
       catalogKey = $Cid.init(nameKey(catalogName)).get()
       # The label of this name record doesn't match the name key.
