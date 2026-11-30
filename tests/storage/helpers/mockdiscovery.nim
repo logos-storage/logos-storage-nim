@@ -11,7 +11,12 @@ import pkg/chronos
 import pkg/libp2p
 import pkg/questionable
 import pkg/questionable/results
-import pkg/storage/discovery
+import pkg/storage/discovery {.all.}
+
+proc addDhtProxy*(d: Discovery, record: PeerRecord) =
+  ## Adds a DHT proxy as if the service lookup had found it.
+  d.providersFor(DhtProxyServiceId)[record.peerId] =
+    ServiceProvider(record: record, lastSeen: Moment.now())
 
 type MockDiscovery* = ref object of Discovery
   findBlockProvidersHandler*: proc(

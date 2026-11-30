@@ -86,7 +86,6 @@ type
     peerId: PeerId # the peer id of the local node
     mixProto*: MixProtocol
     staticMixRelays*: HashSet[PeerId]
-    staticDhtMixProxies*: seq[PeerRecord]
     staticAutonatServers: seq[PeerRecord]
     staticCircuitRelayServers: seq[PeerRecord]
     mixPeerTransport*: PeerTransport
@@ -161,7 +160,7 @@ proc withDiscovered(
   providers
 
 proc dhtMixProxies*(d: Discovery): seq[PeerRecord] =
-  d.withDiscovered(d.staticDhtMixProxies, DhtProxyServiceId)
+  d.serviceProvidersOf(DhtProxyServiceId)
 
 proc autonatServers*(d: Discovery): seq[PeerRecord] =
   ## Returns the list of Autonat servers.
@@ -175,11 +174,8 @@ proc circuitRelayServers*(d: Discovery): seq[PeerRecord] =
 
 type ProviderBatchHandler* = proc(providers: seq[PeerRecord]) {.gcsafe, raises: [].}
 
-proc knownMixProxyRecords(d: Discovery): seq[PeerRecord] =
-  d.staticDhtMixProxies & d.serviceProvidersOf(DhtProxyServiceId)
-
 proc eligibleMixProxy(d: Discovery, peer: PeerId): ?PeerRecord =
-  for record in d.knownMixProxyRecords:
+  for record in d.dhtMixProxies:
     if record.peerId == peer and
         mixAddresses(peer, record.addresses.mapIt(it.address)).len > 0:
       return some(record)
@@ -188,13 +184,7 @@ proc eligibleMixProxy(d: Discovery, peer: PeerId): ?PeerRecord =
 proc findMixBatches(
     d: Discovery, cid: Cid, deadline: Moment, deliver: ProviderBatchHandler
 ): Future[?!void] {.async: (raises: [CancelledError]).} =
-  let proxies = d.knownMixProxyRecords
-  var
-    candidates: seq[PeerId]
-    seen: HashSet[PeerId]
-  for proxy in proxies:
-    if not seen.containsOrIncl(proxy.peerId):
-      candidates.add(proxy.peerId)
+  var candidates = d.dhtMixProxies.mapIt(it.peerId)
   Rng.instance().shuffle(candidates)
 
   var
@@ -280,7 +270,7 @@ method find*(
     if useMix:
       if d.mixProto.isNil or d.mixPeerTransport.isNil or d.dhtMixProxies.len == 0:
         return failure(
-          "Mix lookup requested but MixTransport not enabled or no Mix proxies configured"
+          "Mix lookup requested but MixTransport not enabled or no Mix proxies found"
         )
       else:
         (await d.findViaMix(cid)).valueOr:
@@ -606,7 +596,6 @@ proc new*(
     T: type Discovery,
     switch: Switch,
     bootstrapNodes: openArray[(PeerId, seq[MultiAddress])] = [],
-    dhtMixProxies: openArray[SignedPeerRecord] = [],
     isServer = true,
     addressPolicy: PeerAddressPolicy = defaultAddressPolicy,
     providedServices: openArray[string] = [],
@@ -620,7 +609,6 @@ proc new*(
   var self = Discovery(
     switch: switch,
     peerId: switch.peerInfo.peerId,
-    staticDhtMixProxies: dhtMixProxies.mapIt(it.data),
     staticAutonatServers: bootstrapNodes.mapIt(PeerRecord.init(it[0], it[1], seqNo = 0)),
     staticCircuitRelayServers:
       bootstrapNodes.mapIt(PeerRecord.init(it[0], it[1], seqNo = 0)),

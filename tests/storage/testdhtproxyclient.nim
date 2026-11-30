@@ -5,6 +5,7 @@ import pkg/libp2p_mix
 
 import ../asynctest
 import ./helpers
+import ./helpers/mockdiscovery
 import ./examples
 import ../../storage/rng
 import ../../storage/dht_proxy/client
@@ -229,14 +230,14 @@ asyncchecksuite "DHT proxy over MixTransport":
       let noProxies = await clientDiscovery.find(cid, useMix = true)
       check noProxies.isFailure
       check clientDiscovery.directCalls == 0
-      let legacy = PeerRecord.init(infos[^1].peerId, @[infos[^1].multiAddr])
-      clientDiscovery.staticDhtMixProxies = @[legacy]
+      let tcpOnly = PeerRecord.init(infos[^1].peerId, @[infos[^1].multiAddr])
+      clientDiscovery.addDhtProxy(tcpOnly)
       let allFailed = await clientDiscovery.find(cid, useMix = true)
       check allFailed.isFailure
       check clientDiscovery.directCalls == 0
-      clientDiscovery.staticDhtMixProxies.add(proxy)
-      let viaConfigured = await clientDiscovery.find(cid, useMix = true)
-      check viaConfigured.isSuccess
+      clientDiscovery.addDhtProxy(proxy)
+      let viaDiscovered = await clientDiscovery.find(cid, useMix = true)
+      check viaDiscovered.isSuccess
       check clientDiscovery.directCalls == 0
       await transports[^1].stop()
       let unavailable =
@@ -309,6 +310,7 @@ asyncchecksuite "Concurrent Mix provider discovery":
       mixes: seq[MixProtocol]
       transports: seq[MixTransport]
       backends: seq[GatedBackend]
+      proxyRecords: seq[PeerRecord]
       released: seq[int]
       batches: seq[seq[PeerRecord]]
       received = newAsyncEvent()
@@ -371,14 +373,15 @@ asyncchecksuite "Concurrent Mix provider discovery":
           let record = PeerRecord.init(
             infos[i].peerId, @[mix.localMixPubInfo.tryGet().toMixAddress().tryGet()]
           )
-          discovery.staticDhtMixProxies.add(@[record, record])
+          discovery.addDhtProxy(record)
+          proxyRecords.add(record)
 
       discovery.mixProto = mixes[0]
       discovery.mixPeerTransport = MixPeerTransport.new(transports[0])
       let
         start = Moment.now()
-        provider = discovery.staticDhtMixProxies[0]
-        extra = discovery.staticDhtMixProxies[^1]
+        provider = proxyRecords[0]
+        extra = proxyRecords[^1]
       proc receive(batch: seq[PeerRecord]) =
         batches.add(batch)
         echo "provider batch ",

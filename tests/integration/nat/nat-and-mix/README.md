@@ -30,8 +30,9 @@ leecher ── leecher_lan ── leecher_router (NAT) ──┘        mix_prox
 - **leecher** — on `leecher_lan`, same NATed setup. Downloads the file.
   REST API on `127.0.0.1:18091`.
 
-Both nodes get all four proxies as `--dht-mix-proxy` entries plus a
-`--mix-pool-json` pool built from the proxies' `/debug/info`.
+Both nodes run with `--mix-enabled` only. They find the four proxies as Mix
+relays and DHT proxies through service discovery. Unlike `nat-and-mix-discovery`,
+each public node runs every service, like the Mix proxy nodes of the testnet.
 
 ## Run
 

@@ -53,9 +53,18 @@ asyncchecksuite "Private downloads over Mix with NATted endpoints":
     )
 
     # The leecher finds the seeder's provider record over Mix and downloads.
+    # The download fails until the leecher has discovered the Mix relays and
+    # the DHT proxies.
     let contents = "private queries for the win"
     let cid = (await seederClient.upload(contents)).get
-    check (await leecherClient.download(cid, private = true)).get == contents
+    var downloaded = ""
+    for _ in 0 ..< 60:
+      let res = await leecherClient.download(cid, private = true)
+      if res.isOk:
+        downloaded = res.get
+        break
+      await sleepAsync(5_000)
+    check downloaded == contents
 
     # Double-check that the leecher is selecting Mix nodes.
     check eventuallySafe(

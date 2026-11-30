@@ -1,8 +1,7 @@
 # nat-and-mix-discovery
 
-Seeder and leecher are behind NAT and run with `--mix-enabled` only. No
-`--mix-pool-json`, no `--dht-mix-proxy`. They have to find everything through
-service discovery.
+Seeder and leecher are behind NAT and run with `--mix-enabled` only. They have
+to find everything through service discovery.
 
 Public nodes, one service each:
 

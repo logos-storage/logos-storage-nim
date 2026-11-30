@@ -116,12 +116,7 @@ proc enableMix(
       mixPub, mixPriv, switch.peerInfo.peerId, mixAddr, switch.peerInfo.privateKey
     ).valueOr:
       raise newException(StorageError, "Failed to build Mix node info: " & error.msg)
-    relayPool = (
-      if self.config.mixPoolJson.len > 0:
-        loadRelayPubInfoTableFromJson(self.config.mixPoolJson)
-      else:
-        loadRelayPubInfoTableFromFile(self.config.mixPool)
-    ).valueOr:
+    relayPool = loadRelayPubInfoTableFromFile(self.config.mixPool).valueOr:
       raise newException(StorageError, "Failed to load Mix relay pool: " & error.msg)
     mixProto = MixProtocol.new(mixNodeInfo, switch)
 
@@ -524,7 +519,6 @@ proc new*(
     discovery = Discovery.new(
       switch,
       bootstrapNodes = bootstrapNodes.mapIt(it.toPeerIdAndAddrs()),
-      dhtMixProxies = config.dhtMixProxies,
       isServer = config.nat.hasExtIp or config.autonatServer,
       addressPolicy = kadAddressPolicy,
       providedServices = providedServices(
