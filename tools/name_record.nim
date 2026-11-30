@@ -14,6 +14,7 @@
 import std/[os, strutils, times]
 
 import pkg/libp2p
+import pkg/libp2p/crypto/secp
 import pkg/results
 import pkg/serde/json
 import pkg/stew/base64
@@ -26,6 +27,8 @@ proc printHelp() =
   echo """name_record - signs a name record with a private key, for a CI.
 
 Examples:
+  openssl rand -hex 32 > ci.key && chmod 600 ci.key
+
   record=$(name_record --key-file ci.key --label catalog --cid "$cid" | jq -r .record)
 
   echo "$KEY" | name_record --key-file - --label catalog --cid "$cid" --seqnum 7
@@ -43,9 +46,8 @@ Usage:
   name_record --key-file <path|-> --label <label> --cid <cid> [--seqnum <n>]
 
 Options:
-  --key-file <path|->  The private key: one line with the base64url of the
-                       libp2p serialized private key (secp256k1). Use - to read
-                       it from stdin.
+  --key-file <path|->  The private key: one line with the secp256k1 private key,
+                       64 hexadecimal characters. Use - to read it from stdin.
   --label <label>      The label of the name, from 1 to 256 bytes of UTF-8.
   --cid <cid>          The CID (CIDv1) the name points to.
   --seqnum <n>         The sequence number of the name record.
@@ -103,21 +105,13 @@ proc readKeyLine(keyFile: string): string =
     fail("cannot read the key file '" & keyFile & "': " & exc.msg)
 
 proc parsePrivateKey(line: string): PrivateKey =
-  ## The key is the base64url of the serialized private key.
-  var bytes: seq[byte]
+  if line.len != 2 * SkRawPrivateKeySize:
+    fail("the private key must have 64 hexadecimal characters")
 
-  try:
-    bytes = Base64Url.decode(line)
-  except Base64Error:
-    fail("the private key is not base64url")
+  let key = SkPrivateKey.init(line).valueOr:
+    fail("the private key is not a secp256k1 private key in hexadecimal")
 
-  let key = PrivateKey.init(bytes).valueOr:
-    fail("the private key is not a libp2p private key")
-
-  if key.scheme != PKScheme.Secp256k1:
-    fail("the private key is not a secp256k1 key")
-
-  key
+  PrivateKey.init(key)
 
 when isMainModule:
   var

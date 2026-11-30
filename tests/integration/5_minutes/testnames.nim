@@ -6,7 +6,6 @@ import std/strutils
 import pkg/libp2p/[cid, multicodec, multihash]
 import pkg/libp2p/crypto/crypto
 import pkg/questionable/results
-import pkg/stew/base64
 import pkg/stew/byteutils
 import ../twonodes
 import ../../../storage/naming/record
@@ -72,7 +71,7 @@ twonodessuite "Names":
       "build/name_record --key-file - --label catalog --cid " & $cid,
       options = {},
       workingDir = repoDir,
-      input = Base64Url.encode(ciKey.getBytes().get()) & "\n",
+      input = byteutils.toHex(ciKey.getRawBytes().get()) & "\n",
     )
 
   proc signedRecord(ciKey: PrivateKey, cid: Cid): string =
