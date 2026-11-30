@@ -398,6 +398,9 @@ proc mixAddressObserver*(d: Discovery): PeerInfoObserver =
     let res = d.mixProto.setLocalMultiAddr(mixAddr)
     if res.isErr:
       error "Failed to update Mix local address", address = mixAddr, err = res.error
+    elif mixAddr == mixUnsetMultiAddr():
+      warn "No Mix address in signed peer record",
+        addrs = record.addresses.mapIt(it.address)
     else:
       info "Mix local address updated", address = mixAddr
 

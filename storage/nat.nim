@@ -175,6 +175,7 @@ method handleNatStatus*(
         return
 
       if maybePorts.isSome:
+        # The announce happens once AutoNAT confirms Reachable.
         let (tcpPort, protocol) = maybePorts.get()
         info "Port mapping created successfully", tcpPort, protocol
       else:
