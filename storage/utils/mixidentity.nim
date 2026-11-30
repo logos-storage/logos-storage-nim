@@ -54,10 +54,37 @@ proc pickMixCompatibleMultiAddr*(addrs: openArray[MultiAddress]): Opt[MultiAddre
 
   Opt.none(MultiAddress)
 
+const UnverifiedNatSources =
+  {AddrSource.Upnp, AddrSource.NatPmp, AddrSource.PortMapped, AddrSource.Identify}
+
+proc isUnconfirmedNatCandidate(
+    addressManager: AddressManager, endpoint: MultiAddress
+): bool =
+  ## True when `endpoint` is tracked by `addressManager` solely from NAT port
+  ## mapping or Identify observations and has not yet been confirmed by AutoNAT.
+  ## Direct `Listen`/`Announced`/`ExplicitIp` addresses and `Circuit` relays
+  ## remain immediately eligible for Mix.
+  if addressManager.isNil:
+    return false
+  for candidate in addressManager.candidates():
+    if candidate.address == endpoint:
+      return
+        candidate.state != AddrState.Confirmed and candidate.sources != {} and
+        candidate.sources <= UnverifiedNatSources
+  false
+
 proc withMixAddress*(
-    addrs: seq[MultiAddress], proto: MixProtocol, policy: PeerAddressPolicy
+    addrs: seq[MultiAddress],
+    proto: MixProtocol,
+    policy: PeerAddressPolicy,
+    addressManager: AddressManager = nil,
 ): seq[MultiAddress] =
   ## Expansion may be speculative. Only the signed record changes the live endpoint.
+  ##
+  ## When `addressManager` is provided (e.g. under `--nat=auto`), NAT-mapped
+  ## and peer-observed endpoints must be confirmed by AutoNAT before Mix adopts
+  ## them, while direct listen/explicit addresses and circuit relays remain
+  ## eligible.
   ##
   ## The live endpoint is kept while `addrs` still offers it. libp2p does not
   ## order relay addresses, so a newly reserved relay can come first: moving to
@@ -70,7 +97,8 @@ proc withMixAddress*(
   for endpoint in addrs:
     if not policy.accepts(endpoint) or not endpoint.isDialableMA() or
         pickMixCompatibleMultiAddr([endpoint]).isNone or
-        multiAddrToBytes(info.peerId, endpoint).isErr:
+        multiAddrToBytes(info.peerId, endpoint).isErr or
+        addressManager.isUnconfirmedNatCandidate(endpoint):
       continue
     if endpoint == info.multiAddr:
       chosen = Opt.some(endpoint)
@@ -85,11 +113,13 @@ proc withMixAddress*(
   trace "derived new mix transport address", address = mixAddress
   result.add(mixAddress)
 
-proc addressMapper*(proto: MixProtocol, policy: PeerAddressPolicy): AddressMapper =
+proc addressMapper*(
+    proto: MixProtocol, policy: PeerAddressPolicy, addressManager: AddressManager = nil
+): AddressMapper =
   proc(
       listenAddrs: seq[MultiAddress]
   ): Future[seq[MultiAddress]] {.async: (raises: [CancelledError]).} =
-    return listenAddrs.withMixAddress(proto, policy)
+    return listenAddrs.withMixAddress(proto, policy, addressManager)
 
 proc dialableMixAddressPolicy*(ma: MultiAddress): bool {.gcsafe, raises: [].} =
   ## Replacement policy for `dialableAddressPolicy` which allows an address if either:
