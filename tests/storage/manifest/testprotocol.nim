@@ -165,17 +165,15 @@ asyncchecksuite "Manifest protocol":
       )
     ).isErr
 
-  test "Mix queues unique fallbacks while the first fetch is outstanding":
+  test "Mix gets the manifest from the second proxy reply while the first reply's peer never answers":
     clientProto.discovery = batches
     let fetch = clientProto.fetchManifest(manifestBlk.cid, true, gated)
     await gated.started.wait().wait(5.seconds)
     batches.release.fire()
-    await batches.delivered.wait().wait(5.seconds)
-    check gated.calls == @[batches.first.peerId]
-    gated.release.fire()
     check:
       (await fetch.wait(5.seconds)).tryGet().treeCid == manifest.treeCid
       gated.calls == @[batches.first.peerId, batches.fallback.peerId]
+      gated.ended.isSet
       batches.stopped
 
   test "Mix waits for another batch after the first peer times out":
@@ -258,7 +256,7 @@ asyncchecksuite "Manifest protocol":
     check:
       fetched.isErr
       fetched.error.msg ==
-        "Unable to store manifest: " & Manifest.decode(invalid).error.msg
+        "Unable to decode manifest: " & Manifest.decode(invalid).error.msg
       batches.stopped
       batches.attempts == 1
       gated.calls == @[batches.first.peerId]

@@ -9,7 +9,7 @@
 
 {.push raises: [].}
 
-import std/[deques, sets]
+import std/sets
 
 import pkg/chronos
 import pkg/libp2p
@@ -180,6 +180,30 @@ proc fetchManifestFromPeer(
     if not conn.isNil:
       await conn.close()
 
+proc fetchManifestFromProviders(
+    self: ManifestProtocol,
+    providers: seq[PeerRecord],
+    cid: Cid,
+    transport: PeerTransport,
+): Future[?!bt.Block] {.async: (raises: [CancelledError]).} =
+  var lastErr: ref CatchableError =
+    newException(BlockNotFoundError, "No provider returned the manifest " & $cid)
+  for provider in providers:
+    let fetch = self.fetchManifestFromPeer(provider, cid, transport)
+    if not await fetch.withTimeout(self.fetchTimeout):
+      await fetch.cancelAndWait()
+      trace "Manifest fetch from peer timed out", cid, peer = provider.peerId
+      continue
+
+    let blk = (await fetch).valueOr:
+      trace "Failed to fetch manifest from peer",
+        cid, peer = provider.peerId, err = error.msg
+      lastErr = error
+      continue
+    return success blk
+
+  failure(lastErr)
+
 proc fetchManifest*(
     self: ManifestProtocol, cid: Cid, advertise: bool, transport: PeerTransport
 ): Future[?!Manifest] {.async: (raises: [CancelledError]).} =
@@ -194,62 +218,75 @@ proc fetchManifest*(
 
     trace "Manifest not in local store, starting discovery loop", cid
 
-    var lastErr = err
+    var
+      lastErr = err
+      seen: HashSet[PeerId]
     for attempt in 0 ..< self.retries:
       trace "Manifest fetch attempt", cid, attempt, maxRetries = self.retries
 
       let useMix = transport.kind == DownloadTransport.Mix
       var
-        queued: Deque[PeerRecord]
-        seen: HashSet[PeerId]
-        available = newFuture[void]("ManifestProtocol.providerAvailable")
+        fetches: seq[Future[?!bt.Block].Raising([CancelledError])]
+        added = newFuture[void]("ManifestProtocol.providersAdded")
 
+      # Each lookup reply gets its own fetch, which asks its providers one at a
+      # time. A reply full of providers that never answer then only delays its
+      # own fetch, not the providers of the other replies.
       proc receive(batch: seq[PeerRecord]) =
+        var providers: seq[PeerRecord]
         for peer in batch:
-          if not useMix or not seen.containsOrIncl(peer.peerId):
-            queued.addLast(peer)
-        if queued.len > 0 and not available.finished:
-          available.complete()
+          if not seen.containsOrIncl(peer.peerId):
+            providers.add(peer)
+        if providers.len > 0:
+          fetches.add(self.fetchManifestFromProviders(providers, cid, transport))
+          if not added.finished:
+            added.complete()
 
       let lookup =
         self.discovery.findBatches(cid, useMix, Moment.now() + LookupTimeout, receive)
       try:
         while true:
-          if queued.len == 0:
-            if lookup.finished:
-              if err =? (await lookup).errorOption:
-                lastErr = err
+          var done = -1
+          for i, fetch in fetches:
+            if fetch.finished:
+              done = i
               break
-            if available.finished:
-              available = newFuture[void]("ManifestProtocol.providerAvailable")
-            discard await race(available, lookup)
-            continue
 
-          let
-            provider = queued.popFirst()
-            fetch = self.fetchManifestFromPeer(provider, cid, transport)
-          if not await fetch.withTimeout(self.fetchTimeout):
-            await fetch.cancelAndWait()
-            trace "Manifest fetch from peer timed out", cid, peer = provider.peerId
-            continue
+          if done >= 0:
+            let fetch = fetches[done]
+            fetches.del(done)
+            let blk = (await fetch).valueOr:
+              lastErr = error
+              continue
+            let manifest = Manifest.decode(blk).valueOr:
+              return failure("Unable to decode manifest: " & error.msg)
 
-          without blk =? await fetch, fetchErr:
-            trace "Failed to fetch manifest from peer",
-              cid, peer = provider.peerId, err = fetchErr.msg
-            lastErr = fetchErr
-            continue
-          without manifest =? Manifest.decode(blk), decodeErr:
-            # CID verification binds the decode failure to the content, across peers.
-            return failure("Unable to store manifest: " & decodeErr.msg)
+            await lookup.cancelAndWait()
+            let stored = (
+              await self.localStore.storeDecodedManifestBlock(blk, manifest, advertise)
+            ).valueOr:
+              return failure("Unable to store manifest: " & error.msg)
+            return success stored
 
-          await lookup.cancelAndWait()
-          without stored =?
-            await self.localStore.storeDecodedManifestBlock(blk, manifest, advertise),
-            storeErr:
-            return failure("Unable to store manifest: " & storeErr.msg)
-          return success stored
+          if fetches.len == 0 and lookup.finished:
+            let looked = await lookup
+            if looked.isErr:
+              lastErr = looked.error
+            break
+
+          if added.finished:
+            added = newFuture[void]("ManifestProtocol.providersAdded")
+          var pending = @[FutureBase(added)]
+          if not lookup.finished:
+            pending.add(FutureBase(lookup))
+          for fetch in fetches:
+            pending.add(FutureBase(fetch))
+          discard await race(pending[0], pending.toOpenArray(1, pending.high))
       finally:
         await noCancel lookup.cancelAndWait()
+        for fetch in fetches:
+          fetch.cancelSoon()
+        await noCancel allFutures(fetches)
 
       if attempt < self.retries - 1:
         await sleepAsync(self.retryDelay)

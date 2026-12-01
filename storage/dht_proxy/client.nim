@@ -19,6 +19,7 @@ import pkg/libp2p_mix
 
 import ../errors
 import ../logutils
+import ../rng
 import ../utils/mixidentity
 import ../peertransport
 import ./protocol
@@ -49,8 +50,14 @@ proc requestLookup(
         return
           failure("Failed to decode response (bytes=" & $respBytes.len & "): " & $error)
 
-    var providers = newSeqOfCap[PeerRecord](resp.providers.len)
-    for recordBytes in resp.providers:
+    # The proxy picks the order, so keep a random sample of its providers.
+    var records = resp.providers
+    Rng.instance().shuffle(records)
+
+    var providers = newSeqOfCap[PeerRecord](min(records.len, MaxLookupProviders))
+    for recordBytes in records:
+      if providers.len >= MaxLookupProviders:
+        break
       let record = PeerRecord.decode(recordBytes)
       if record.isOk:
         providers.add(record.get)

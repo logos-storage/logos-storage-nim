@@ -1,4 +1,4 @@
-import std/strutils
+import std/[sequtils, strutils]
 import pkg/libp2p/[multiaddress, routing_record]
 import pkg/storage/peertransport
 import pkg/libp2p_mix
@@ -186,7 +186,9 @@ asyncchecksuite "DHT proxy over MixTransport":
         checkpoint found.error.msg
       check found.isSuccess
       if found.isSuccess:
-        check found.get().len == 100
+        let sent = backend.providers.mapIt(it.peerId)
+        check found.get().len == MaxLookupProviders
+        check found.get().allIt(it.peerId in sent)
       await waitForExchange()
       backend.providers = @[]
       let empty = await lookupProviders(mixes[0], transport, proxy, cid, 20.seconds)
@@ -406,7 +408,9 @@ asyncchecksuite "Concurrent Mix provider discovery":
       for _ in 0 ..< 3:
         respond(success(newSeq[PeerRecord]()))
       check (await query.wait(10.seconds)).isOk
-      check batches == @[@[provider], @[provider, extra]]
+      check batches.len == 2
+      check batches[0] == @[provider]
+      check batches[1].len == 2 and provider in batches[1] and extra in batches[1]
       check attempts() == 7
       for backend in backends:
         check backend.calls <= 1
