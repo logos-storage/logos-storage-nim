@@ -22,6 +22,7 @@ import ../discovery
 import ../errors
 import ../logutils
 import ../peertransport
+import ../rng
 import ../stores/blockstore
 
 import ./coders
@@ -41,6 +42,7 @@ const
   DefaultManifestRetries* = 10
   DefaultManifestRetryDelay* = 3.seconds
   DefaultManifestFetchTimeout* = 30.seconds
+  MaxProvidersPerReply* = 32
 
 type
   ManifestProtocol* = ref object of LPProtocol
@@ -232,8 +234,12 @@ proc fetchManifest*(
       # time. A reply full of providers that never answer then only delays its
       # own fetch, not the providers of the other replies.
       proc receive(batch: seq[PeerRecord]) =
+        var shuffled = batch
+        Rng.instance().shuffle(shuffled)
         var providers: seq[PeerRecord]
-        for peer in batch:
+        for peer in shuffled:
+          if providers.len >= MaxProvidersPerReply:
+            break
           if not useMix or not seen.containsOrIncl(peer.peerId):
             providers.add(peer)
         if providers.len > 0:

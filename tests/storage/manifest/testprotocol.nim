@@ -1,3 +1,5 @@
+import std/sequtils
+
 import pkg/chronos
 import pkg/questionable/results
 
@@ -27,6 +29,32 @@ type
     calls: seq[PeerId]
 
   FailingStore = ref object of BlockStore
+
+  ReplyDiscovery = ref object of Discovery
+    replies: seq[seq[PeerRecord]]
+
+  RefusingTransport = ref object of PeerTransport
+    calls: seq[PeerId]
+
+method findBatches(
+    d: ReplyDiscovery,
+    cid: Cid,
+    useMix: bool,
+    deadline: Moment,
+    deliver: ProviderBatchHandler,
+): Future[?!void] {.async: (raises: [CancelledError]).} =
+  for reply in d.replies:
+    deliver(reply)
+  return success()
+
+method kind(self: RefusingTransport): DownloadTransport =
+  DownloadTransport.Mix
+
+method dial(
+    self: RefusingTransport, peer: PeerRecord, codec: string
+): Future[?!Connection] {.async: (raises: [CatchableError]).} =
+  self.calls.add(peer.peerId)
+  return failure("refused")
 
 method getBlock(
     self: FailingStore, cid: Cid
@@ -261,6 +289,23 @@ asyncchecksuite "Manifest protocol":
       batches.attempts == 1
       gated.calls == @[batches.first.peerId]
       not (await clientStore.hasBlock(invalid.cid)).tryGet()
+
+  test "Mix now asks at most MaxProvidersPerReply new providers from each proxy reply":
+    var first, second: seq[PeerRecord]
+    for _ in 0 ..< MaxProvidersPerReply + 8:
+      first.add(PeerRecord.example)
+    second = first[0 ..< MaxProvidersPerReply div 2]
+    for _ in 0 ..< MaxProvidersPerReply + 8:
+      second.add(PeerRecord.example)
+
+    let refusing = RefusingTransport()
+    clientProto.discovery = ReplyDiscovery(replies: @[first, second])
+    let fetched =
+      await clientProto.fetchManifest(manifestBlk.cid, true, refusing).wait(5.seconds)
+    check:
+      fetched.isErr
+      refusing.calls.len == 2 * MaxProvidersPerReply
+      refusing.calls.deduplicate.len == refusing.calls.len
 
   test "A peer reporting NotFound leaves a later provider eligible":
     let emptyPeer = newStandardSwitch()

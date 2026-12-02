@@ -27,7 +27,6 @@ const DhtProxyRequestReadTimeout* = 5.seconds
 # Stream limits are independent of Sphinx packet capacity.
 const MaxLookupRequestBytes* = 4 * 1024
 const MaxLookupResponseBytes* = 256 * 1024
-const MaxLookupProviders* = 32
 const DhtProxyExchangeTimeout* = 90.seconds
 
 type
