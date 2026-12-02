@@ -9,7 +9,7 @@
 
 {.push raises: [].}
 
-import std/sets
+import std/[deques, sets]
 
 import pkg/chronos
 import pkg/libp2p
@@ -43,6 +43,7 @@ const
   DefaultManifestRetryDelay* = 3.seconds
   DefaultManifestFetchTimeout* = 30.seconds
   MaxProvidersPerReply* = 32
+  MaxConcurrentManifestFetches* = 5
 
 type
   ManifestProtocol* = ref object of LPProtocol
@@ -182,29 +183,20 @@ proc fetchManifestFromPeer(
     if not conn.isNil:
       await conn.close()
 
-proc fetchManifestFromProviders(
-    self: ManifestProtocol,
-    providers: seq[PeerRecord],
-    cid: Cid,
-    transport: PeerTransport,
+proc fetchManifestWithTimeout(
+    self: ManifestProtocol, provider: PeerRecord, cid: Cid, transport: PeerTransport
 ): Future[?!bt.Block] {.async: (raises: [CancelledError]).} =
-  var lastErr: ref CatchableError =
-    newException(BlockNotFoundError, "No provider returned the manifest " & $cid)
-  for provider in providers:
-    let fetch = self.fetchManifestFromPeer(provider, cid, transport)
-    if not await fetch.withTimeout(self.fetchTimeout):
-      await fetch.cancelAndWait()
-      trace "Manifest fetch from peer timed out", cid, peer = provider.peerId
-      continue
+  let fetch = self.fetchManifestFromPeer(provider, cid, transport)
+  if not await fetch.withTimeout(self.fetchTimeout):
+    await fetch.cancelAndWait()
+    trace "Manifest fetch from peer timed out", cid, peer = provider.peerId
+    return failure("Manifest fetch from peer " & $provider.peerId & " timed out")
 
-    let blk = (await fetch).valueOr:
-      trace "Failed to fetch manifest from peer",
-        cid, peer = provider.peerId, err = error.msg
-      lastErr = error
-      continue
-    return success blk
-
-  failure(lastErr)
+  let blk = (await fetch).valueOr:
+    trace "Failed to fetch manifest from peer",
+      cid, peer = provider.peerId, err = error.msg
+    return failure(error)
+  success blk
 
 proc fetchManifest*(
     self: ManifestProtocol, cid: Cid, advertise: bool, transport: PeerTransport
@@ -227,30 +219,43 @@ proc fetchManifest*(
       let useMix = transport.kind == DownloadTransport.Mix
       var
         seen: HashSet[PeerId]
+        replies: seq[Deque[PeerRecord]]
+        nextReply = 0
         fetches: seq[Future[?!bt.Block].Raising([CancelledError])]
         added = newFuture[void]("ManifestProtocol.providersAdded")
 
-      # Each lookup reply gets its own fetch, which asks its providers one at a
-      # time. A reply full of providers that never answer then only delays its
-      # own fetch, not the providers of the other replies.
       proc receive(batch: seq[PeerRecord]) =
         var shuffled = batch
         Rng.instance().shuffle(shuffled)
-        var providers: seq[PeerRecord]
+        var providers: Deque[PeerRecord]
         for peer in shuffled:
           if providers.len >= MaxProvidersPerReply:
             break
           if not useMix or not seen.containsOrIncl(peer.peerId):
-            providers.add(peer)
+            providers.addLast(peer)
         if providers.len > 0:
-          fetches.add(self.fetchManifestFromProviders(providers, cid, transport))
+          replies.add(providers)
           if not added.finished:
             added.complete()
+
+      # Take the next provider from the replies in a round-robin manner
+      proc nextProvider(provider: var PeerRecord): bool =
+        for _ in 0 ..< replies.len:
+          let reply = nextReply mod replies.len
+          inc nextReply
+          if replies[reply].len > 0:
+            provider = replies[reply].popFirst()
+            return true
+        false
 
       let lookup =
         self.discovery.findBatches(cid, useMix, Moment.now() + LookupTimeout, receive)
       try:
         while true:
+          var provider: PeerRecord
+          while fetches.len < MaxConcurrentManifestFetches and nextProvider(provider):
+            fetches.add(self.fetchManifestWithTimeout(provider, cid, transport))
+
           var done = -1
           for i, fetch in fetches:
             if fetch.finished:

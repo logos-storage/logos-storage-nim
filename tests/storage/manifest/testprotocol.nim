@@ -36,6 +36,9 @@ type
   RefusingTransport = ref object of PeerTransport
     calls: seq[PeerId]
 
+  MockTransport = ref object of PeerTransport
+    active, maxActive: int
+
 method findBatches(
     d: ReplyDiscovery,
     cid: Cid,
@@ -55,6 +58,20 @@ method dial(
 ): Future[?!Connection] {.async: (raises: [CatchableError]).} =
   self.calls.add(peer.peerId)
   return failure("refused")
+
+method kind(self: MockTransport): DownloadTransport =
+  DownloadTransport.Mix
+
+method dial(
+    self: MockTransport, peer: PeerRecord, codec: string
+): Future[?!Connection] {.async: (raises: [CatchableError]).} =
+  inc self.active
+  self.maxActive = max(self.maxActive, self.active)
+  try:
+    await newAsyncEvent().wait()
+    return failure("held")
+  finally:
+    dec self.active
 
 method getBlock(
     self: FailingStore, cid: Cid
@@ -306,6 +323,27 @@ asyncchecksuite "Manifest protocol":
       fetched.isErr
       refusing.calls.len == 2 * MaxProvidersPerReply
       refusing.calls.deduplicate.len == refusing.calls.len
+
+  test "Mix gets the manifest from another provider of the same reply while one never answers":
+    clientProto.discovery =
+      ReplyDiscovery(replies: @[@[batches.first, batches.fallback]])
+    let fetched =
+      await clientProto.fetchManifest(manifestBlk.cid, true, gated).wait(5.seconds)
+    check fetched.tryGet().treeCid == manifest.treeCid
+
+  test "Mix runs at most MaxConcurrentManifestFetches manifest fetches at a time":
+    var reply: seq[PeerRecord]
+    for _ in 0 ..< MaxConcurrentManifestFetches + 3:
+      reply.add(PeerRecord.example)
+    let mock = MockTransport()
+    clientProto.discovery = ReplyDiscovery(replies: @[reply])
+    let fetch = clientProto.fetchManifest(manifestBlk.cid, true, mock)
+    await sleepAsync(100.milliseconds)
+    check:
+      mock.active == MaxConcurrentManifestFetches
+      mock.maxActive == MaxConcurrentManifestFetches
+    await fetch.cancelAndWait()
+    check mock.active == 0
 
   test "A peer reporting NotFound leaves a later provider eligible":
     let emptyPeer = newStandardSwitch()
