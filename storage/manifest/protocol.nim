@@ -218,14 +218,13 @@ proc fetchManifest*(
 
     trace "Manifest not in local store, starting discovery loop", cid
 
-    var
-      lastErr = err
-      seen: HashSet[PeerId]
+    var lastErr = err
     for attempt in 0 ..< self.retries:
       trace "Manifest fetch attempt", cid, attempt, maxRetries = self.retries
 
       let useMix = transport.kind == DownloadTransport.Mix
       var
+        seen: HashSet[PeerId]
         fetches: seq[Future[?!bt.Block].Raising([CancelledError])]
         added = newFuture[void]("ManifestProtocol.providersAdded")
 
@@ -235,7 +234,7 @@ proc fetchManifest*(
       proc receive(batch: seq[PeerRecord]) =
         var providers: seq[PeerRecord]
         for peer in batch:
-          if not seen.containsOrIncl(peer.peerId):
+          if not useMix or not seen.containsOrIncl(peer.peerId):
             providers.add(peer)
         if providers.len > 0:
           fetches.add(self.fetchManifestFromProviders(providers, cid, transport))
