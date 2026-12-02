@@ -188,7 +188,6 @@ proc fetchManifestWithTimeout(
 ): Future[?!bt.Block] {.async: (raises: [CancelledError]).} =
   let fetch = self.fetchManifestFromPeer(provider, cid, transport)
   if not await fetch.withTimeout(self.fetchTimeout):
-    await fetch.cancelAndWait()
     trace "Manifest fetch from peer timed out", cid, peer = provider.peerId
     return failure("Manifest fetch from peer " & $provider.peerId & " timed out")
 
@@ -272,6 +271,9 @@ proc fetchManifest*(
               return failure("Unable to decode manifest: " & error.msg)
 
             await lookup.cancelAndWait()
+            for other in fetches:
+              other.cancelSoon()
+            await allFutures(fetches)
             let stored = (
               await self.localStore.storeDecodedManifestBlock(blk, manifest, advertise)
             ).valueOr:
