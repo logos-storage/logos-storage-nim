@@ -22,6 +22,7 @@ import ../discovery
 import ../errors
 import ../logutils
 import ../peertransport
+import ../rng
 import ../stores/blockstore
 
 import ./coders
@@ -41,6 +42,8 @@ const
   DefaultManifestRetries* = 10
   DefaultManifestRetryDelay* = 3.seconds
   DefaultManifestFetchTimeout* = 30.seconds
+  MaxProvidersPerReply* = 32
+  MaxConcurrentManifestFetches* = 5
 
 type
   ManifestProtocol* = ref object of LPProtocol
@@ -180,6 +183,20 @@ proc fetchManifestFromPeer(
     if not conn.isNil:
       await conn.close()
 
+proc fetchManifestWithTimeout(
+    self: ManifestProtocol, provider: PeerRecord, cid: Cid, transport: PeerTransport
+): Future[?!bt.Block] {.async: (raises: [CancelledError]).} =
+  let fetch = self.fetchManifestFromPeer(provider, cid, transport)
+  if not await fetch.withTimeout(self.fetchTimeout):
+    trace "Manifest fetch from peer timed out", cid, peer = provider.peerId
+    return failure("Manifest fetch from peer " & $provider.peerId & " timed out")
+
+  let blk = (await fetch).valueOr:
+    trace "Failed to fetch manifest from peer",
+      cid, peer = provider.peerId, err = error.msg
+    return failure(error)
+  success blk
+
 proc fetchManifest*(
     self: ManifestProtocol, cid: Cid, advertise: bool, transport: PeerTransport
 ): Future[?!Manifest] {.async: (raises: [CancelledError]).} =
@@ -200,56 +217,88 @@ proc fetchManifest*(
 
       let useMix = transport.kind == DownloadTransport.Mix
       var
-        queued: Deque[PeerRecord]
         seen: HashSet[PeerId]
-        available = newFuture[void]("ManifestProtocol.providerAvailable")
+        replies: seq[Deque[PeerRecord]]
+        nextReply = 0
+        fetches: seq[Future[?!bt.Block].Raising([CancelledError])]
+        added = newFuture[void]("ManifestProtocol.providersAdded")
 
       proc receive(batch: seq[PeerRecord]) =
-        for peer in batch:
+        var shuffled = batch
+        Rng.instance().shuffle(shuffled)
+        var providers: Deque[PeerRecord]
+        for peer in shuffled:
+          if providers.len >= MaxProvidersPerReply:
+            break
           if not useMix or not seen.containsOrIncl(peer.peerId):
-            queued.addLast(peer)
-        if queued.len > 0 and not available.finished:
-          available.complete()
+            providers.addLast(peer)
+        if providers.len > 0:
+          replies.add(providers)
+          if not added.finished:
+            added.complete()
+
+      # Take the next provider from the replies in a round-robin manner
+      proc nextProvider(provider: var PeerRecord): bool =
+        for _ in 0 ..< replies.len:
+          let reply = nextReply mod replies.len
+          inc nextReply
+          if replies[reply].len > 0:
+            provider = replies[reply].popFirst()
+            return true
+        false
 
       let lookup =
         self.discovery.findBatches(cid, useMix, Moment.now() + LookupTimeout, receive)
       try:
         while true:
-          if queued.len == 0:
-            if lookup.finished:
-              if err =? (await lookup).errorOption:
-                lastErr = err
+          var provider: PeerRecord
+          while fetches.len < MaxConcurrentManifestFetches and nextProvider(provider):
+            fetches.add(self.fetchManifestWithTimeout(provider, cid, transport))
+
+          var done = -1
+          for i, fetch in fetches:
+            if fetch.finished:
+              done = i
               break
-            if available.finished:
-              available = newFuture[void]("ManifestProtocol.providerAvailable")
-            discard await race(available, lookup)
-            continue
 
-          let
-            provider = queued.popFirst()
-            fetch = self.fetchManifestFromPeer(provider, cid, transport)
-          if not await fetch.withTimeout(self.fetchTimeout):
-            await fetch.cancelAndWait()
-            trace "Manifest fetch from peer timed out", cid, peer = provider.peerId
-            continue
+          if done >= 0:
+            let fetch = fetches[done]
+            fetches.del(done)
+            let blk = (await fetch).valueOr:
+              lastErr = error
+              continue
+            let manifest = Manifest.decode(blk).valueOr:
+              return failure("Unable to decode manifest: " & error.msg)
 
-          without blk =? await fetch, fetchErr:
-            trace "Failed to fetch manifest from peer",
-              cid, peer = provider.peerId, err = fetchErr.msg
-            lastErr = fetchErr
-            continue
-          without manifest =? Manifest.decode(blk), decodeErr:
-            # CID verification binds the decode failure to the content, across peers.
-            return failure("Unable to store manifest: " & decodeErr.msg)
+            await lookup.cancelAndWait()
+            for other in fetches:
+              other.cancelSoon()
+            await allFutures(fetches)
+            let stored = (
+              await self.localStore.storeDecodedManifestBlock(blk, manifest, advertise)
+            ).valueOr:
+              return failure("Unable to store manifest: " & error.msg)
+            return success stored
 
-          await lookup.cancelAndWait()
-          without stored =?
-            await self.localStore.storeDecodedManifestBlock(blk, manifest, advertise),
-            storeErr:
-            return failure("Unable to store manifest: " & storeErr.msg)
-          return success stored
+          if fetches.len == 0 and lookup.finished:
+            let looked = await lookup
+            if looked.isErr:
+              lastErr = looked.error
+            break
+
+          if added.finished:
+            added = newFuture[void]("ManifestProtocol.providersAdded")
+          var pending = @[FutureBase(added)]
+          if not lookup.finished:
+            pending.add(FutureBase(lookup))
+          for fetch in fetches:
+            pending.add(FutureBase(fetch))
+          discard await race(pending[0], pending.toOpenArray(1, pending.high))
       finally:
         await noCancel lookup.cancelAndWait()
+        for fetch in fetches:
+          fetch.cancelSoon()
+        await noCancel allFutures(fetches)
 
       if attempt < self.retries - 1:
         await sleepAsync(self.retryDelay)
