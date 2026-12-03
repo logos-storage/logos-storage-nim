@@ -20,6 +20,7 @@ import pkg/chronos
 import pkg/presto except toJson
 import pkg/metrics except toJson
 import pkg/stew/base10
+import pkg/stew/byteutils
 import pkg/confutils
 import pkg/serde/json as serde
 
@@ -51,6 +52,9 @@ import ./json
 
 logScope:
   topics = "storage restapi"
+
+# The DHT limits a name record to 3072 bytes, which is 4096 bytes in base64url.
+const MaxNameRecordBodyLength = 4096
 
 declareCounter(storage_api_uploads, "storage API uploads")
 declareCounter(storage_api_downloads, "storage API downloads")
@@ -852,10 +856,10 @@ proc initNamesApi(
       $cid.get(), contentType = "text/plain", headers = headers
     )
 
-  router.api(MethodPost, "/api/storage/v1/names/{nameKey}/refresh") do(
+  router.rawApi(MethodPost, "/api/storage/v1/names/{nameKey}/refresh") do(
     nameKey: string, resp: HttpResponseRef
   ) -> RestApiResponse:
-    ## Advertise the name record of the name key in the DHT again.
+    ## Advertise the signed name record of the body, in base64url, in the DHT.
     ##
     var headers = buildCorsHeaders("POST", allowedOrigin)
 
@@ -865,14 +869,28 @@ proc initNamesApi(
     let name = parseName(nameKey.get()).valueOr:
       return RestApiResponse.error(Http400, error.msg, headers = headers)
 
-    (await node.discovery.refresh(name)).isOkOr:
-      if error.isNoNameRecordError:
-        return RestApiResponse.error(
-          Http404,
-          "The DHT doesn't have a name record for the name key",
-          headers = headers,
-        )
+    # Refuse a body that is too long, or sent in chunks because chronos doesn't
+    # know the length of a body sent in chunks.
+    # https://github.com/status-im/nim-chronos/blob/2d81a7625d74269581ba24c8bc40b69fccf27d47/chronos/apps/http/httpserver.nim#L507-L529
+    if HttpRequestFlags.UnboundBody in request.requestFlags or
+        request.contentLength > MaxNameRecordBodyLength:
+      return RestApiResponse.error(
+        Http413,
+        "The body must have a Content-Length of " & $MaxNameRecordBodyLength &
+          " bytes at most",
+        headers = headers,
+      )
 
+    let body =
+      try:
+        await request.getBody()
+      except HttpError as exc:
+        return RestApiResponse.error(Http400, exc.msg, headers = headers)
+
+    let record = parseNameRecord(name, string.fromBytes(body)).valueOr:
+      return RestApiResponse.error(Http400, error.msg, headers = headers)
+
+    (await node.discovery.refresh(name, record)).isOkOr:
       return RestApiResponse.error(Http500, error.msg, headers = headers)
 
     resp.status = Http204

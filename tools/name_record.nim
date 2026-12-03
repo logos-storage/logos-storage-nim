@@ -1,0 +1,169 @@
+## name_record - signs a name record with a private key, for a CI.
+##
+## A CI publishes a name with its own key: this tool
+## signs the name record, then the CI sends it to a node with the refresh call.
+## The node validates the name record and advertises it in the DHT. It doesn't
+## keep it and doesn't republish it.
+##
+## Usage:
+##   name_record --key-file <path|-> --label <label> --cid <cid> [--seqnum <n>]
+##   name_record --help
+##
+## Run `name_record --help` for a full description of every option.
+
+import std/[os, strutils, times]
+
+import pkg/libp2p
+import pkg/libp2p/crypto/secp
+import pkg/results
+import pkg/serde/json
+import pkg/stew/base64
+
+import ../storage/naming/publisher
+import ../storage/utils/fileutils
+import ../storage/utils/nameutils
+
+proc printHelp() =
+  echo """name_record - signs a name record with a private key, for a CI.
+
+Examples:
+  openssl rand -hex 32 > ci.key && chmod 600 ci.key
+
+  record=$(name_record --key-file ci.key --label catalog --cid "$cid" | jq -r .record)
+
+  echo "$KEY" | name_record --key-file - --label catalog --cid "$cid" --seqnum 7
+
+  curl -sS --fail-with-body -X POST --data "$record" -H 'Content-Type: text/plain' \
+    http://<node>/api/storage/v1/names/<nameKey>/refresh
+
+The output is a JSON object on stdout:
+  {"nameKey": "<name key>", "record": "<signed name record in base64url>"}
+
+The <nameKey> of the curl call is the "nameKey" of the output.
+The node validates the name record and advertises it in the DHT.
+
+Usage:
+  name_record --key-file <path|-> --label <label> --cid <cid> [--seqnum <n>]
+
+Options:
+  --key-file <path|->  The private key: one line with the secp256k1 private key,
+                       64 hexadecimal characters. Use - to read it from stdin.
+  --label <label>      The label of the name, from 1 to 256 bytes of UTF-8.
+  --cid <cid>          The CID (CIDv1) the name points to.
+  --seqnum <n>         The sequence number of the name record.
+  --help, -h           Show this help and exit.
+
+The name record expires 8 hours after it is signed."""
+
+proc fail(message: string) {.noreturn.} =
+  stderr.writeLine("Error: " & message)
+  quit(QuitFailure)
+
+proc nextValue(params: seq[string], i: var int, flag: string): string =
+  ## The value that follows a value-expecting flag. It can start with `-`, like
+  ## a label can.
+  inc i
+
+  if i >= params.len:
+    fail(flag & " requires a value, see --help")
+
+  params[i]
+
+proc parseSeqnum(value: string): uint64 =
+  try:
+    parseBiggestUInt(value).uint64
+  except ValueError:
+    fail("--seqnum must be a positive integer, got '" & value & "'")
+
+proc readKeyLine(keyFile: string): string =
+  ## The first line of the key file, or of stdin when the key file is `-`.
+  if keyFile == "-":
+    var line: string
+
+    try:
+      if not stdin.readLine(line):
+        fail("stdin is empty: expected the private key on one line")
+    except IOError as exc:
+      fail("cannot read the private key from stdin: " & exc.msg)
+
+    return line.strip()
+
+  let secure = checkSecureFile(keyFile).valueOr:
+    fail("cannot read the key file '" & keyFile & "': " & ioErrorMsg(error))
+
+  if not secure:
+    const message = "' must be readable and writable only by its owner."
+
+    when defined(windows):
+      fail("the key file '" & keyFile & message)
+    else:
+      fail("the key file '" & keyFile & message & " Fix it with: chmod 600 " & keyFile)
+
+  try:
+    return readFile(keyFile).splitLines()[0].strip()
+  except IOError as exc:
+    fail("cannot read the key file '" & keyFile & "': " & exc.msg)
+
+proc parsePrivateKey(line: string): PrivateKey =
+  if line.len != 2 * SkRawPrivateKeySize:
+    fail("the private key must have 64 hexadecimal characters")
+
+  let key = SkPrivateKey.init(line).valueOr:
+    fail("the private key is not a secp256k1 private key in hexadecimal")
+
+  PrivateKey.init(key)
+
+when isMainModule:
+  var
+    keyFile = ""
+    label = ""
+    cidText = ""
+    seqnum = Opt.none(uint64)
+
+  let params = commandLineParams()
+  var i = 0
+
+  while i < params.len:
+    case params[i]
+    of "--help", "-h":
+      printHelp()
+      quit(QuitSuccess)
+    of "--key-file":
+      keyFile = nextValue(params, i, "--key-file")
+    of "--label":
+      label = nextValue(params, i, "--label")
+    of "--cid":
+      cidText = nextValue(params, i, "--cid")
+    of "--seqnum":
+      seqnum = Opt.some(parseSeqnum(nextValue(params, i, "--seqnum")))
+    else:
+      fail("unknown argument: " & params[i] & ", see --help")
+
+    inc i
+
+  if keyFile.len == 0 or label.len == 0 or cidText.len == 0:
+    fail("--key-file, --label and --cid are required, see --help")
+
+  let
+    cid = Cid.init(cidText).valueOr:
+      fail("--cid is not a valid CID")
+    privateKey = parsePrivateKey(readKeyLine(keyFile))
+    now = getTime().toUnix()
+    # Like the publish API: a missing seqnum or 0 means the current time.
+    sequence = if seqnum.get(0'u64) == 0: now.uint64 else: seqnum.get()
+
+  let nameRecord = NameRecord(
+    version: NameRecordVersion,
+    label: label,
+    cid: cid,
+    seqnum: sequence,
+    expiration: now + NameRecordLifetime,
+  )
+
+  let signed = sign(nameRecord, privateKey).valueOr:
+    fail(error.msg)
+
+  let output =
+    %*{"nameKey": nameKeyString(signed), "record": Base64Url.encode(signed.encode())}
+
+  echo $output

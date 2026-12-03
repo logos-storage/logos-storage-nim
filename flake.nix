@@ -78,6 +78,7 @@
       in rec {
         logos-storage-nim   = build ["all"];
         libstorage = build ["libstorage"];
+        name_record = build ["nameRecord"];
         default = logos-storage-nim;
       });
 

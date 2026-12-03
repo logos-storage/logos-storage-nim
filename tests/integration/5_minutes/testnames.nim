@@ -1,9 +1,15 @@
 import std/json
+import std/os
+import std/osproc
 import std/times
+import std/strutils
 import pkg/libp2p/[cid, multicodec, multihash]
+import pkg/libp2p/crypto/crypto
 import pkg/questionable/results
 import pkg/stew/byteutils
 import ../twonodes
+import ../../../storage/naming/record
+import ../../../storage/naming/dht
 
 twonodessuite "Names":
   const
@@ -46,6 +52,34 @@ twonodessuite "Names":
   ): Future[string] {.async: (raises: [CatchableError]).} =
     let info = (await client.info()).get
     info["id"].getStr()
+
+  proc newCiKey(): PrivateKey =
+    PrivateKey.random(newRng()).get
+
+  proc nameKeyOf(ciKey: PrivateKey, label: string): string =
+    let ciName = name(ciKey.getPublicKey().get, label).get
+
+    $Cid.init(nameKey(ciName)).get
+
+  # The binary is built next to build/storage by the testIntegration task.
+  proc runNameRecord(
+      ciKey: PrivateKey, cid: Cid
+  ): tuple[output: string, exitCode: int] =
+    let repoDir = currentSourcePath().parentDir() / ".." / ".." / ".."
+
+    execCmdEx(
+      "build/name_record --key-file - --label catalog --cid " & $cid,
+      options = {},
+      workingDir = repoDir,
+      input = byteutils.toHex(ciKey.getRawBytes().get()) & "\n",
+    )
+
+  proc signedRecord(ciKey: PrivateKey, cid: Cid): string =
+    let (output, exitCode) = runNameRecord(ciKey, cid)
+
+    check exitCode == 0
+
+    parseJson(output)["record"].getStr()
 
   test "a name published on one node resolves on another node", namesConfig:
     let cid = (await client1.upload("catalog contents")).get
@@ -284,24 +318,6 @@ twonodessuite "Names":
 
     check response.status == 400
 
-  test "any node can refresh a name published by another node", namesConfig:
-    let cid = (await client1.upload("catalog contents")).get
-
-    let published = await client1.publishNameRaw(@{"label": "catalog", "cid": $cid})
-
-    check published.status == 200
-
-    let nameKey = await published.body
-    let refreshed = await client2.refreshNameRaw(nameKey)
-
-    check refreshed.status == 204
-
-  test "refresh returns 404 when the DHT doesn't have a name record for the name key",
-    namesConfig:
-    let response = await client2.refreshNameRaw(unpublishedNameKey())
-
-    check response.status == 404
-
   test "refresh refuses another Origin", namesConfig:
     let response = await client2.refreshNameRaw(
       unpublishedNameKey(), headers = @[("Origin", "http://other.example")]
@@ -313,6 +329,59 @@ twonodessuite "Names":
     let response = await client1.refreshNameRaw("not-a-cid")
 
     check response.status == 400
+
+  test "a node advertises the name record of the name_record tool", namesConfig:
+    let
+      cid = (await client1.upload("catalog contents")).get
+      ciKey = newCiKey()
+      (output, exitCode) = runNameRecord(ciKey, cid)
+
+    check exitCode == 0
+
+    let
+      signed = parseJson(output)
+      nameKey = signed["nameKey"].getStr()
+
+    check nameKey == nameKeyOf(ciKey, "catalog")
+
+    let refreshed =
+      await client2.refreshNameRaw(nameKey, body = signed["record"].getStr())
+
+    check refreshed.status == 204
+
+    let resolved = await client1.resolveNameRaw(nameKey)
+
+    check resolved.status == 200
+
+    check (await resolved.body) == $cid
+
+  test "refresh refuses a name record of the name_record tool signed by another key",
+    namesConfig:
+    let
+      cid = (await client1.upload("catalog contents")).get
+      ciKey = newCiKey()
+      record = signedRecord(newCiKey(), cid)
+      nameKey = nameKeyOf(ciKey, "catalog")
+
+    let refreshed = await client1.refreshNameRaw(nameKey, body = record)
+
+    check refreshed.status == 400
+
+    let resolved = await client2.resolveNameRaw(nameKey)
+
+    check resolved.status == 404
+
+  test "refresh returns 400 with the message when the name record is not base64url",
+    namesConfig:
+    let
+      ciKey = newCiKey()
+      nameKey = nameKeyOf(ciKey, "catalog")
+
+    let response = await client1.refreshNameRaw(nameKey, body = "not base64url!")
+
+    check response.status == 400
+
+    check "not base64url" in (await response.body)
 
   test "resolve by peer ID returns 404 when the DHT doesn't have a name record for the label",
     namesConfig:
