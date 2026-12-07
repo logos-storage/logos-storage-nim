@@ -1,3 +1,5 @@
+import std/tables
+
 import pkg/chronos
 import pkg/libp2p except setup
 import pkg/libp2p/protocols/kademlia
@@ -171,6 +173,13 @@ asyncchecksuite "Name refresh with a signed name record":
     check res.isErr
 
     check (await server.disc.getValue(key)).tryGet() == newer
+
+  test "refuses an expired name record and doesn't advertise it":
+    let bytes = signedBytes(1, currentTime - 1)
+
+    check (await refresh(reader.disc, catalogName, bytes)).isErr
+
+    check not server.disc.kad.dataTable.hasKey(RecordKey.fromBytes(key).tryGet())
 
 asyncchecksuite "Name records in the DHT":
   var clock: MockClock
