@@ -198,6 +198,7 @@ in stdenv.mkDerivation rec {
     description = "Logos Storage storage system";
     homepage = "https://github.com/logos-storage/logos-storage-nim";
     license = licenses.mit;
+    mainProgram = if targets == ["nameRecord"] then "name_record" else "storage";
     platforms = stableSystems ++ platforms.windows;
   };
 }
