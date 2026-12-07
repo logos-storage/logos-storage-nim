@@ -62,6 +62,8 @@ proc parseNameRecord*(
   except Base64Error:
     return failure("The name record is not base64url")
 
+  # Validates the name record before the DHT does, to give the exact reason of
+  # a refusal.
   validate(name, bytes, now).isOkOr:
     return err(error)
 
