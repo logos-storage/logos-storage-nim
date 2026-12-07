@@ -96,7 +96,8 @@ suite "Nameutils":
       check "not the hash of the public key and the label" in res.error.msg
 
   test "parseNameRecord refuses an expired name record":
-    let res = parseNameRecord(catalogName, Base64Url.encode(signedRecord()), 1794477601'i64)
+    let res =
+      parseNameRecord(catalogName, Base64Url.encode(signedRecord()), 1794477601'i64)
 
     check res.isErr
 
