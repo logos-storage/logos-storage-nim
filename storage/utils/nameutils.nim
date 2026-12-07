@@ -10,6 +10,7 @@
 {.push raises: [].}
 
 import std/strutils
+from std/times import getTime, toUnix
 
 import pkg/libp2p
 import pkg/questionable/results
@@ -50,10 +51,10 @@ proc parsePublicKey*(peerId: string): Result[PublicKey, ref CatchableError] =
   return ok(publicKey)
 
 proc parseNameRecord*(
-    name: Name, record: string
+    name: Name, record: string, now: int64 = getTime().toUnix()
 ): Result[seq[byte], ref CatchableError] =
-  ## The bytes of a signed name record of the name, in base64url. The DHT checks
-  ## the other rules, such as the expiration, when the node advertises it.
+  ## The bytes of a valid signed name record of the name, in base64url. `now` is
+  ## in Unix seconds.
   var bytes: seq[byte]
 
   try:
@@ -61,10 +62,7 @@ proc parseNameRecord*(
   except Base64Error:
     return failure("The name record is not base64url")
 
-  let signed = decodeNameRecord(bytes).valueOr:
+  validate(name, bytes, now).isOkOr:
     return err(error)
-
-  if signed.name() != name:
-    return failure("The name record is not for this name key")
 
   ok(bytes)

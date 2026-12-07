@@ -117,7 +117,7 @@ asyncchecksuite "Libstorage - names":
 
     if res.isErr:
       check "Failed to refresh the name: " in res.error
-      check "not for this name key" in res.error
+      check "not the hash of the public key and the label" in res.error
 
   test "is_key answers true for a name key from a publish":
     let nameKey =

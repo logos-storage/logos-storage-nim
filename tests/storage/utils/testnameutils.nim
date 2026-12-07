@@ -69,10 +69,14 @@ suite "Nameutils":
 
     record.sign(privateKey).tryGet().encode()
 
+  # Before the expiration of signedRecord.
+  const now = 1794470000'i64
+
   test "parseNameRecord gives back the bytes of a name record, even with a trailing newline":
     let bytes = signedRecord()
 
-    check parseNameRecord(catalogName, Base64Url.encode(bytes) & "\n").tryGet() == bytes
+    check parseNameRecord(catalogName, Base64Url.encode(bytes) & "\n", now).tryGet() ==
+      bytes
 
   test "parseNameRecord refuses a name record that is not base64url":
     let res = parseNameRecord(catalogName, "not base64url!")
@@ -83,9 +87,18 @@ suite "Nameutils":
       check "not base64url" in res.error.msg
 
   test "parseNameRecord refuses a name record of another name":
-    let res = parseNameRecord(catalogName, Base64Url.encode(signedRecord("release")))
+    let res =
+      parseNameRecord(catalogName, Base64Url.encode(signedRecord("release")), now)
 
     check res.isErr
 
     if res.isErr:
-      check "not for this name key" in res.error.msg
+      check "not the hash of the public key and the label" in res.error.msg
+
+  test "parseNameRecord refuses an expired name record":
+    let res = parseNameRecord(catalogName, Base64Url.encode(signedRecord()), 1794477601'i64)
+
+    check res.isErr
+
+    if res.isErr:
+      check "has expired" in res.error.msg
