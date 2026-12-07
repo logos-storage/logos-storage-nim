@@ -31,7 +31,7 @@ Examples:
 
   record=$(name_record --key-file ci.key --label catalog --cid "$cid" | jq -r .record)
 
-  echo "$KEY" | name_record --key-file - --label catalog --cid "$cid" --seqnum 7
+  echo "$KEY" | name_record --key-file - --label catalog --cid "$cid"
 
   curl -sS --fail-with-body -X POST --data "$record" -H 'Content-Type: text/plain' \
     http://<node>/api/storage/v1/names/<nameKey>/refresh
