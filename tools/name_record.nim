@@ -1,4 +1,4 @@
-## name_record - signs a name record with a private key, for a CI.
+## name_record signs a name record with a private key, for a CI.
 ##
 ## A CI publishes a name with its own key: this tool
 ## signs the name record, then the CI sends it to a node with the refresh call.
@@ -24,7 +24,7 @@ import ../storage/utils/fileutils
 import ../storage/utils/nameutils
 
 proc printHelp() =
-  echo """name_record - signs a name record with a private key, for a CI.
+  echo """name_record signs a name record with a private key, for a CI.
 
 Examples:
   openssl rand -hex 32 > ci.key && chmod 600 ci.key
