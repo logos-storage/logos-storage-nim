@@ -15,11 +15,6 @@ from ../../storage/node import discovery
 logScope:
   topics = "libstorage naming"
 
-type PublishedName = object
-  label {.serialize.}: string
-  cid {.serialize.}: string
-  nameKey {.serialize.}: string
-
 proc storage_name_publish(
     self: Storage, label: string, cid: string, seqnum: uint64
 ): Future[Result[string, string]] {.ffi.} =
@@ -60,18 +55,7 @@ proc storage_name_list(self: Storage): Future[Result[string, string]] {.ffi.} =
     let records = (await self.namePublisher.getNameRecords()).valueOr:
       return err("Failed to list the names: " & error.msg)
 
-    var names: seq[PublishedName]
-
-    for signed in records:
-      names.add(
-        PublishedName(
-          label: signed.data.label,
-          cid: $signed.data.cid,
-          nameKey: nameKeyString(signed),
-        )
-      )
-
-    return ok(serde.toJson(names))
+    return ok(serde.toJson(publishedNames(records)))
   except CancelledError:
     return err("Failed to list the names: operation cancelled.")
 

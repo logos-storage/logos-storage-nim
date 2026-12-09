@@ -41,6 +41,20 @@ components:
       description: A UTF-8 string of 1 to 256 bytes.
       example: logos-chat
 
+    PublishedName:
+      type: object
+      required:
+        - label
+        - cid
+        - nameKey
+      properties:
+        label:
+          $ref: "#/components/schemas/Label"
+        cid:
+          $ref: "#/components/schemas/Cid"
+        nameKey:
+          $ref: "#/components/schemas/NameKey"
+
     LogLevel:
       type: string
       description: "One of the log levels: TRACE, DEBUG, INFO, NOTICE, WARN, ERROR or FATAL"
@@ -703,6 +717,21 @@ paths:
                 $ref: "#/components/schemas/DebugInfo"
 
   "/names":
+    get:
+      summary: "Return the names the node publishes."
+      tags: [Names]
+      operationId: listNames
+      responses:
+        "200":
+          description: One entry per name
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/PublishedName"
+        "500":
+          description: The node cannot read its name records
     post:
       summary: "Publish a name record for the label and the CID."
       tags: [Names]

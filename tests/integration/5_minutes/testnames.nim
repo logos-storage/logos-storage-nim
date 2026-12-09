@@ -61,6 +61,22 @@ twonodessuite "Names":
 
     check (await resolved.body) == $cid
 
+  test "list returns the label, the cid and the name key of each published name",
+    namesConfig:
+    let cid = (await client1.upload("catalog contents")).get
+
+    let published = await client1.publishNameRaw(@{"label": "catalog", "cid": $cid})
+
+    check published.status == 200
+
+    let nameKey = await published.body
+    let listed = await client1.listNamesRaw()
+
+    check listed.status == 200
+
+    check parseJson(await listed.body) ==
+      %*[{"label": "catalog", "cid": $cid, "nameKey": nameKey}]
+
   test "a name resolves on another node by the peer ID and a percent-encoded label",
     namesConfig:
     let cid = (await client1.upload("catalog contents")).get

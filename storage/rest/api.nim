@@ -814,6 +814,20 @@ proc initNamesApi(
       nameKeyString(signed), contentType = "text/plain", headers = headers
     )
 
+  router.api(MethodGet, "/api/storage/v1/names") do() -> RestApiResponse:
+    ## Return the names the node publishes.
+    ##
+    var headers = buildCorsHeaders("GET", allowedOrigin)
+
+    let records = (await namePublisher.getNameRecords()).valueOr:
+      return RestApiResponse.error(Http500, error.msg, headers = headers)
+
+    return RestApiResponse.response(
+      serde.toJson(publishedNames(records)),
+      contentType = "application/json",
+      headers = headers,
+    )
+
   router.api(MethodDelete, "/api/storage/v1/names") do(
     resp: HttpResponseRef
   ) -> RestApiResponse:

@@ -11,6 +11,7 @@
 
 import pkg/libp2p
 import pkg/questionable/results
+import pkg/serde/json
 
 import ../naming/dht
 
@@ -23,6 +24,20 @@ proc nameKeyString*(name: Name): string =
 proc nameKeyString*(signed: SignedNameRecord): string =
   ## The name key of a name record that the publisher built.
   nameKeyString(signed.name())
+
+type PublishedName* = object
+  label* {.serialize.}: string
+  cid* {.serialize.}: string
+  nameKey* {.serialize.}: string
+
+proc publishedNames*(records: seq[SignedNameRecord]): seq[PublishedName] =
+  ## The label, the dataset CID and the name key of each name record.
+  for signed in records:
+    result.add(
+      PublishedName(
+        label: signed.data.label, cid: $signed.data.cid, nameKey: nameKeyString(signed)
+      )
+    )
 
 proc parseName*(nameKey: string): Result[Name, ref CatchableError] =
   ## The name of a name key string, the reverse of `nameKeyString`.
