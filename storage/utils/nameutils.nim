@@ -32,12 +32,16 @@ type PublishedName* = object
 
 proc publishedNames*(records: seq[SignedNameRecord]): seq[PublishedName] =
   ## The label, the dataset CID and the name key of each name record.
+  var names: seq[PublishedName]
+
   for signed in records:
-    result.add(
+    names.add(
       PublishedName(
         label: signed.data.label, cid: $signed.data.cid, nameKey: nameKeyString(signed)
       )
     )
+
+  names
 
 proc parseName*(nameKey: string): Result[Name, ref CatchableError] =
   ## The name of a name key string, the reverse of `nameKeyString`.
