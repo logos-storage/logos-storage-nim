@@ -3,6 +3,7 @@ import chronicles
 import results
 import ffi
 import libp2p
+import serde/json as serde
 import ../declare_lib
 import ../../storage/naming/dht
 import ../../storage/naming/publisher
@@ -13,6 +14,11 @@ from ../../storage/node import discovery
 
 logScope:
   topics = "libstorage naming"
+
+type PublishedName = object
+  label {.serialize.}: string
+  cid {.serialize.}: string
+  nameKey {.serialize.}: string
 
 proc storage_name_publish(
     self: Storage, label: string, cid: string, seqnum: uint64
@@ -47,6 +53,27 @@ proc storage_name_stop_publishing(
     return err("Failed to stop publishing the name: operation cancelled.")
 
   return ok("")
+
+proc storage_name_list(self: Storage): Future[Result[string, string]] {.ffi.} =
+  ## Returns the names the node publishes, as JSON.
+  try:
+    let records = (await self.namePublisher.getNameRecords()).valueOr:
+      return err("Failed to list the names: " & error.msg)
+
+    var names: seq[PublishedName]
+
+    for signed in records:
+      names.add(
+        PublishedName(
+          label: signed.data.label,
+          cid: $signed.data.cid,
+          nameKey: nameKeyString(signed),
+        )
+      )
+
+    return ok(serde.toJson(names))
+  except CancelledError:
+    return err("Failed to list the names: operation cancelled.")
 
 proc storage_name_refresh(
     self: Storage, nameKey: string

@@ -117,6 +117,7 @@ storage_ctx_destroy(ctx);
 | `storage_ctx_set_advertise` | `cid`, `advertise` | the new setting |
 | `storage_ctx_name_publish` | `label`, `cid`, `seqnum` | the name key |
 | `storage_ctx_name_stop_publishing` | `label` | empty |
+| `storage_ctx_name_list` | | the names the node publishes as JSON |
 | `storage_ctx_name_refresh` | `nameKey` | empty |
 | `storage_ctx_name_resolve` | `nameKey` | the CID, empty when the DHT doesn't have a name record |
 | `storage_ctx_name_is_key` | `nameKey` | `"true"` or `"false"` |
@@ -184,6 +185,8 @@ The name API lets you point a DHT key, represented as a CID, to a dataset CID. T
 - The call succeeds when the name record is persisted, even if the DHT doesn't take it. The next republish advertises it again.
 
 `name_stop_publishing` deletes the persisted name record of the `label`. The node stops advertising it. The name record stays in the DHT until it expires.
+
+`name_list` returns the names the node publishes: one entry per `label`, with its `cid` and its `nameKey`.
 
 `name_refresh` reads the name record of the `nameKey` in the DHT and advertises it again, unchanged. Any node can refresh any name. The call fails when the DHT doesn't have a name record for the `nameKey`.
 
