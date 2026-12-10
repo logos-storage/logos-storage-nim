@@ -38,6 +38,7 @@ type
 
   MockTransport = ref object of PeerTransport
     active, maxActive: int
+    release: AsyncEvent
 
 method findBatches(
     d: ReplyDiscovery,
@@ -68,7 +69,7 @@ method dial(
   inc self.active
   self.maxActive = max(self.maxActive, self.active)
   try:
-    await newAsyncEvent().wait()
+    await self.release.wait()
     return failure("held")
   finally:
     dec self.active
@@ -335,7 +336,7 @@ asyncchecksuite "Manifest protocol":
     var reply: seq[PeerRecord]
     for _ in 0 ..< MaxConcurrentManifestFetches + 3:
       reply.add(PeerRecord.example)
-    let mock = MockTransport()
+    let mock = MockTransport(release: newAsyncEvent())
     clientProto.discovery = ReplyDiscovery(replies: @[reply])
     let fetch = clientProto.fetchManifest(manifestBlk.cid, true, mock)
     await sleepAsync(100.milliseconds)
@@ -343,6 +344,34 @@ asyncchecksuite "Manifest protocol":
       mock.active == MaxConcurrentManifestFetches
       mock.maxActive == MaxConcurrentManifestFetches
     await fetch.cancelAndWait()
+    check mock.active == 0
+
+  test "Concurrent manifest searches split ManifestConcurrentFetchBudget":
+    var reply: seq[PeerRecord]
+    for _ in 0 ..< MaxProvidersPerReply:
+      reply.add(PeerRecord.example)
+    clientProto.discovery = ReplyDiscovery(replies: @[reply])
+    let
+      mock = MockTransport(release: newAsyncEvent())
+      searches = ManifestConcurrentFetchBudget div MaxConcurrentManifestFetches
+      share = ManifestConcurrentFetchBudget div (searches + 1)
+    var fetches =
+      (0 ..< searches).mapIt(clientProto.fetchManifest(manifestBlk.cid, true, mock))
+    await sleepAsync(100.milliseconds)
+    check mock.active == ManifestConcurrentFetchBudget
+
+    fetches.add(clientProto.fetchManifest(manifestBlk.cid, true, mock))
+    await sleepAsync(100.milliseconds)
+    check mock.active == ManifestConcurrentFetchBudget + share
+
+    let released = mock.release
+    mock.release = newAsyncEvent()
+    released.fire()
+    await sleepAsync(100.milliseconds)
+    check mock.active == (searches + 1) * share
+
+    for fetch in fetches:
+      await fetch.cancelAndWait()
     check mock.active == 0
 
   test "A peer reporting NotFound leaves a later provider eligible":

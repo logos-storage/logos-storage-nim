@@ -44,6 +44,7 @@ const
   DefaultManifestFetchTimeout* = 30.seconds
   MaxProvidersPerReply* = 32
   MaxConcurrentManifestFetches* = 5
+  ManifestConcurrentFetchBudget* = 25
 
 type
   ManifestProtocol* = ref object of LPProtocol
@@ -52,6 +53,7 @@ type
     retries*: int
     retryDelay*: Duration
     fetchTimeout*: Duration
+    activeSearches: int
 
   ManifestFetchStatus* = enum
     Found = 0
@@ -249,10 +251,18 @@ proc fetchManifest*(
 
       let lookup =
         self.discovery.findBatches(cid, useMix, Moment.now() + LookupTimeout, receive)
+      inc self.activeSearches
       try:
         while true:
           var provider: PeerRecord
-          while fetches.len < MaxConcurrentManifestFetches and nextProvider(provider):
+          let maxConcurrentFetches = max(
+            1,
+            min(
+              MaxConcurrentManifestFetches,
+              ManifestConcurrentFetchBudget div self.activeSearches,
+            ),
+          )
+          while fetches.len < maxConcurrentFetches and nextProvider(provider):
             fetches.add(self.fetchManifestWithTimeout(provider, cid, transport))
 
           var done = -1
@@ -295,6 +305,7 @@ proc fetchManifest*(
             pending.add(FutureBase(fetch))
           discard await race(pending[0], pending.toOpenArray(1, pending.high))
       finally:
+        dec self.activeSearches
         await noCancel lookup.cancelAndWait()
         for fetch in fetches:
           fetch.cancelSoon()
