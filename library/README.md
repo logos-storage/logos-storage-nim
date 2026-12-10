@@ -167,6 +167,8 @@ Directly from disk, where `filepath` is an absolute path:
 
 Via chunks: `download_init` opens the session, `download_chunk` returns the next chunk, and an empty reply means EOF. `download_cancel` drops the session.
 
+While `download_init` searches the network for `cid`, `download_cancel` stops the search and `download_init` returns an error. A second `download_init` for the same `cid` returns an error during this search.
+
 Via stream: `download_stream` opens the session when none exists and reads to the end. It fires `on_download_chunk` for every chunk and writes to `filepath` when it is set. `download_cancel` closes the stream, and `download_stream` then returns.
 
 ## Names
