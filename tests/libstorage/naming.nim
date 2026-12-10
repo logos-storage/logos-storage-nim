@@ -137,6 +137,15 @@ asyncchecksuite "Libstorage - names":
 
     check res == Result[string, string].ok("false")
 
+  test "list returns the label, the cid and the name key of each published name":
+    let nameKey =
+      (await storage_name_publish(node, "catalog", datasetCid(), 1)).tryGet()
+
+    let names = (await storage_name_list(node)).tryGet()
+
+    check parseJson(names) ==
+      %*[{"label": "catalog", "cid": datasetCid(), "nameKey": nameKey}]
+
   test "resolve_key refuses a peer ID that is not valid":
     let res = await storage_name_resolve_key(node, "not-a-peer-id", "catalog")
 
