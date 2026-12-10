@@ -210,9 +210,11 @@ runs:
       shell: bash
       run: echo "${{ runner.temp }}/.nim_runtime/bin" >> "$GITHUB_PATH"
 
+    # Pinned to the commit that extracts Nim with tar.exe: Git for Windows
+    # no longer ships unzip. Go back to @v2 once a release includes it.
     - name: Install Nim
       if: steps.nim-cache.outputs.cache-hit != 'true'
-      uses: jiro4989/setup-nim-action@v2
+      uses: jiro4989/setup-nim-action@3ce62e6199dcad439b3e915207ceecee05a3c06b
       with:
         nim-version: ${{ inputs.nim_version }}
         repo-token: ${{ github.token }}
