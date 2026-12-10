@@ -4,6 +4,7 @@ import std/os
 
 import pkg/chronos
 import pkg/results
+import pkg/libp2p/cid
 
 import ../asynctest
 import ../checktest
@@ -12,6 +13,8 @@ import ../../library/storage_api/upload_api
 import ../../library/storage_api/download_api
 
 from ../../storage/storage import start, stop, close
+from ../../storage/blocktype as bt import nil
+from ../../storage/storagetypes import ManifestCodec
 
 {.emit: "void libstorageNimMain(void) {}".}
 
@@ -72,3 +75,49 @@ asyncchecksuite "Libstorage - download":
       discard (await storage_download_stream(node, cid, 0, output)).tryGet()
 
       check readFile(output) == "Hello World!"
+
+  test "a download_init that searches does not block another download_init":
+    # The fake CID has no provider, so its manifest search retries for a while.
+    # The real CID is local, so its download_init should answer at once.
+    withUploadedFile:
+      let fakeCid =
+        $bt.new(bt.Block, @[byte 1, 2, 3], codec = ManifestCodec).tryGet().cid
+
+      let fakeInit = storage_download_init(
+        node, fakeCid, 0, local = false, isPrivate = false, advertise = false
+      )
+      defer:
+        await fakeInit.cancelAndWait()
+
+      let realInit = storage_download_init(
+        node, cid, 0, local = true, isPrivate = false, advertise = false
+      )
+      defer:
+        await realInit.cancelAndWait()
+      # Closes the stream of the real session, or the stream tracker fails the test.
+      defer:
+        discard await storage_download_cancel(node, cid)
+
+      discard await race(realInit, sleepAsync(5.seconds))
+
+      check realInit.finished() and realInit.read().isOk()
+      check not fakeInit.finished()
+
+  test "download_cancel stops a download_init that searches":
+    withUploadedFile:
+      let fakeCid =
+        $bt.new(bt.Block, @[byte 1, 2, 3], codec = ManifestCodec).tryGet().cid
+
+      let fakeInit = storage_download_init(
+        node, fakeCid, 0, local = false, isPrivate = false, advertise = false
+      )
+      defer:
+        await fakeInit.cancelAndWait()
+
+      check (await storage_download_cancel(node, fakeCid)).isOk()
+
+      discard await race(fakeInit, sleepAsync(5.seconds))
+
+      check fakeInit.finished()
+      check fakeInit.read() ==
+        Result[string, string].err("Failed to init the download: download cancelled.")

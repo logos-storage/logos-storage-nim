@@ -9,6 +9,8 @@
 
 {.push raises: [].}
 
+import std/options
+
 import pkg/chronos
 import pkg/datastore
 import pkg/libp2p
@@ -84,17 +86,18 @@ proc getNameRecord(
 
 proc getNameRecords(
     self: NamePublisherRef
-): Future[Result[seq[SignedNameRecord], ref CatchableError]] {.
+): Future[Result[seq[(Key, SignedNameRecord)], ref CatchableError]] {.
     async: (raises: [CancelledError])
 .} =
-  ## Returns the stored name records. It logs and skips those that don't decode.
+  ## Returns the stored name records with their store key. It logs and skips
+  ## those that don't decode.
   let queryKey =
     Key.init(StorageNamesNamespace & "/*").expect("The query key is constant")
 
   let iter = (await self.metaDs.query(Query.init(queryKey))).valueOr:
     return failure("Cannot query the stored name records: " & error.msg)
 
-  var records: seq[SignedNameRecord]
+  var records: seq[(Key, SignedNameRecord)]
 
   try:
     while not iter.finished:
@@ -109,7 +112,7 @@ proc getNameRecords(
         warn "Cannot decode a stored name record", error = error.msg
         continue
 
-      records.add(signed)
+      records.add((item.key.get(), signed))
   finally:
     let disposed = await noCancel iter.dispose()
 
@@ -226,6 +229,10 @@ proc republishAll(self: NamePublisherRef) {.async: (raises: [CancelledError]).} 
   ##
   ## The name records signed by another key are skipped. They stay in the store,
   ## in case the node restarts with the key that signed them.
+  ##
+  ## The name records stored under a name of v0.6.0, which hashed the key and
+  ## the label without the CBOR map, are deleted. Their name changed, so they
+  ## must be published again.
   let publicKey = self.privateKey.getPublicKey().valueOr:
     warn "Cannot republish the name records", error = $error
     return
@@ -234,7 +241,19 @@ proc republishAll(self: NamePublisherRef) {.async: (raises: [CancelledError]).} 
     warn "Cannot republish the name records", error = error.msg
     return
 
-  for signed in records:
+  for (key, signed) in records:
+    if key != persistenceKeyFromName(signed.name()):
+      let deleted = await self.metaDs.delete(key)
+
+      if deleted.isErr:
+        warn "Cannot delete an old name record",
+          label = signed.data.label, error = deleted.error.msg
+        continue
+
+      warn "Deleted a name record of v0.6.0, publish the label again to get its new name",
+        label = signed.data.label
+      continue
+
     if signed.envelope.publicKey != publicKey:
       warn "Not republishing a name record signed by another key",
         label = signed.data.label

@@ -42,6 +42,10 @@ type
 
   SignedNameRecord* = SignedPayload[NameRecord]
 
+  KeyLabelEnvelope = object
+    key: seq[byte]
+    label: string
+
 proc payloadDomain*(T: typedesc[NameRecord]): string =
   ## The signature domain of a name record, needed so that a signature made
   ## for other data can't be reused as a name record signature
@@ -71,6 +75,15 @@ proc writeValue(
 
 proc encode*(record: NameRecord): seq[byte] =
   Cbor.encode(record)
+
+proc writeValue(
+    w: var CborWriter[DefaultFlavor], envelope: KeyLabelEnvelope
+) {.raises: [IOError].} =
+  ## Deterministic encoding: https://www.rfc-editor.org/rfc/rfc8949#section-4.2.1
+  w.beginObject(2)
+  w.writeField("key", envelope.key)
+  w.writeField("label", envelope.label)
+  w.endObject(stopCode = false)
 
 proc readField(
     fields: CborValueRef, key: string, kinds: set[CborValueKind]
@@ -184,9 +197,8 @@ proc decode*(T: typedesc[NameRecord], bytes: seq[byte]): Result[NameRecord, stri
   ok(record)
 
 proc name*(publicKey: PublicKey, label: string): Result[Name, ref CatchableError] =
-  ## The name is the SHA2-256 hash of a domain-separated serialization of 
-  ## the public key bytes, which prepends a unique prefix per public key 
-  ## algorithm, followed by the label.
+  ## The name is the SHA2-256 hash of a CBOR map that holds the libp2p
+  ## serialization of the public key and the label.
   ## Two different pairs never give the same name.
   let labelCheck = checkLabel(label)
 
@@ -196,12 +208,9 @@ proc name*(publicKey: PublicKey, label: string): Result[Name, ref CatchableError
   let keyBytes = publicKey.getBytes().valueOr:
     return failure("Invalid public key: " & $error)
 
-  var hash: sha256
-  hash.init()
-  hash.update(keyBytes)
-  hash.update(label)
+  let envelope = Cbor.encode(KeyLabelEnvelope(key: keyBytes, label: label))
 
-  ok(hash.finish().data)
+  ok(sha256.digest(envelope).data)
 
 proc name*(signed: SignedNameRecord): Name =
   name(signed.envelope.publicKey, signed.data.label).expect(

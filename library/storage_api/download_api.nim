@@ -25,12 +25,14 @@ type
     isPrivate: bool
 
 var downloadSessions {.threadvar.}: Table[DownloadSessionId, DownloadSession]
-var downloadSessionsLock {.threadvar.}: AsyncLock
+# Table from cid to the retrieve of a download_init that has not replied yet.
+# download_cancel cancels this retrieve to stop the search.
+var pendingDownloads {.threadvar.}: Table[DownloadSessionId, FutureBase]
 
 proc resetDownloadSessions*() =
   ## The ctor calls this: nim-ffi hands a recycled FFI thread to the next context.
   downloadSessions.clear()
-  downloadSessionsLock = newAsyncLock()
+  pendingDownloads.clear()
 
 proc openDownload(
     self: Storage,
@@ -40,26 +42,26 @@ proc openDownload(
     isPrivate: bool,
     advertise: bool,
 ): Future[Result[DownloadSession, string]] {.async: (raises: []).} =
-  # Held across retrieve, so a second caller cannot open a duplicate session meanwhile.
-  try:
-    await downloadSessionsLock.acquire()
-  except CancelledError:
-    return err("Failed to init the download: download cancelled.")
-  defer:
-    try:
-      downloadSessionsLock.release()
-    except AsyncLockError:
-      raiseAssert "download session lock released twice"
-
   downloadSessions.withValue($cid, session):
     if session.isPrivate != isPrivate:
       return err("Download privacy setting does not match the existing session.")
     return ok(session[])
 
+  # Refused, so a second caller cannot open a duplicate session meanwhile.
+  if $cid in pendingDownloads:
+    return err("Failed to init the download: the download of this cid is starting.")
+
   let transport = if isPrivate: DownloadTransport.Mix else: DownloadTransport.Direct
+  let fut = self.node.retrieve(cid, local, advertise, transport)
+
+  pendingDownloads[$cid] = FutureBase(fut)
+
+  defer:
+    pendingDownloads.del($cid)
+
   var stream: LPStream
   try:
-    let res = await self.node.retrieve(cid, local, advertise, transport)
+    let res = await fut
     if res.isErr():
       return err("Failed to init the download: " & res.error.msg)
     stream = res.get()
@@ -192,8 +194,14 @@ proc storage_download_cancel(
     self: Storage, cid: string
 ): Future[Result[string, string]] {.ffi.} =
   ## Closes the download session of `cid`, which also stops a running stream.
+  ## Stops the search of a `download_init` for `cid` that has not replied yet.
   let parsed = Cid.init(cid).valueOr:
     return err("Failed to cancel: cannot parse cid: " & cid)
+
+  let fut = pendingDownloads.getOrDefault($parsed)
+  if not fut.isNil:
+    await fut.cancelAndWait()
+    return ok("")
 
   var session: DownloadSession
   try:

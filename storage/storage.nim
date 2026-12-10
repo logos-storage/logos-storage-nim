@@ -444,7 +444,7 @@ proc new*(
   let relayClient = RelayClient.new()
   let relay: Relay =
     if config.isRelayServer:
-      Relay.new()
+      Relay.new(limitDuration = 0, limitData = 0)
     else:
       relayClient
 
