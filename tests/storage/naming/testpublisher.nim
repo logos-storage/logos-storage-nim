@@ -1,7 +1,9 @@
 import pkg/chronos
 import pkg/libp2p except setup
 import pkg/datastore
+import pkg/nimcrypto/sha2
 import pkg/questionable/results
+import pkg/stew/base64
 
 import ../../asynctest
 import ../../checktest
@@ -195,8 +197,8 @@ asyncchecksuite "Name publisher":
     let stored = (await publisher.getNameRecords()).tryGet()
 
     check stored.len == 1
-    check stored[0].data.cid == cid
-    check stored[0].data.seqnum == 5'u64
+    check stored[0][1].data.cid == cid
+    check stored[0][1].data.seqnum == 5'u64
 
   test "publish returns an error when reading the stored name record fails":
     let
@@ -249,7 +251,30 @@ asyncchecksuite "Name publisher":
     let stored = (await publisher.getNameRecords()).tryGet()
 
     check stored.len == 1
-    check stored[0].data.label == "release"
+    check stored[0][1].data.label == "release"
+
+  test "republishAll deletes the name records stored under a v0.6.0 name":
+    check (await publisher.publish("catalog", cid)).isOk
+    check (await publisher.publish("release", cid)).isOk
+
+    # v0.6.0 hashed the public key bytes followed by the label bytes
+    let
+      newKey = persistenceKeyFromName(name(publicKey, "release").tryGet())
+      bytes = (await metaDs.get(newKey)).tryGet()
+      labelBytes = @("release".toOpenArrayByte(0, 6))
+      oldName = sha256.digest(publicKey.getBytes().tryGet() & labelBytes).data
+      oldKey =
+        Key.init(StorageNamesNamespace & "/" & Base64Url.encode(oldName)).tryGet()
+
+    check (await metaDs.delete(newKey)).isOk
+    check (await metaDs.put(oldKey, bytes)).isOk
+
+    await publisher.republishAll()
+
+    let stored = (await publisher.getNameRecords()).tryGet()
+
+    check stored.len == 1
+    check stored[0][1].data.label == "catalog"
 
   test "stopPublishing refuses an empty label":
     check (await publisher.stopPublishing("")).isErr
@@ -333,8 +358,8 @@ asyncchecksuite "Name publisher":
     # republishAll goes on to the next one
     let
       stored = (await publisher.getNameRecords()).tryGet()
-      failingLabel = stored[0].data.label
-      nextLabel = stored[1].data.label
+      failingLabel = stored[0][1].data.label
+      nextLabel = stored[1][1].data.label
 
     # The DHT holds a newer name record for this label, so advertising it fails
     let
@@ -382,7 +407,7 @@ asyncchecksuite "Name publisher":
     let stored = (await otherPublisher.getNameRecords()).tryGet()
 
     check stored.len == 1
-    check stored[0].envelope.publicKey == publicKey
+    check stored[0][1].envelope.publicKey == publicKey
 
   test "republishAll doesn't advertise anything when reading the stored name records fails":
     let

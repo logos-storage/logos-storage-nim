@@ -42,10 +42,20 @@ checksuite "Name record":
     check decoded.data.expiration == record.expiration
     check decoded.envelope.publicKey == publicKey
 
-  test "the name is the SHA2-256 of the public key bytes followed by the label bytes":
+  test "the name is the SHA2-256 of the deterministic CBOR map {key, label}":
+    let keyBytes = publicKey.getBytes().tryGet()
+
+    # The key bytes take a 1-byte length after the byte string head 0x58.
+    check keyBytes.len in 24 .. 255
+    check label.len < 24
+
     let
-      labelBytes = @(label.toOpenArrayByte(0, label.high))
-      expected = sha256.digest(publicKey.getBytes().tryGet() & labelBytes).data
+      envelope =
+        @[0xA2'u8, 0x63] & @("key".toOpenArrayByte(0, 2)) & @[
+          0x58'u8, keyBytes.len.byte
+        ] & keyBytes & @[0x65'u8] & @("label".toOpenArrayByte(0, 4)) &
+        @[byte(0x60 + label.len)] & @(label.toOpenArrayByte(0, label.high))
+      expected = sha256.digest(envelope).data
 
     check name(publicKey, label).tryGet() == expected
 
