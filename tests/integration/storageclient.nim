@@ -295,6 +295,14 @@ proc stopPublishingNameRaw*(
   let url = client.baseurl & "/names?" & encodeQuery(params, usePlus = false)
   return client.delete(url)
 
+proc listNamesRaw*(
+    client: StorageClient
+): Future[HttpClientResponseRef] {.
+    async: (raw: true, raises: [CancelledError, HttpError])
+.} =
+  let url = client.baseurl & "/names"
+  return client.get(url)
+
 proc resolveNameRaw*(
     client: StorageClient, nameKey: string
 ): Future[HttpClientResponseRef] {.

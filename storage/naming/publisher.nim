@@ -84,7 +84,7 @@ proc getNameRecord(
 
   ok(Opt.some(signed))
 
-proc getNameRecords(
+proc getNameRecords*(
     self: NamePublisherRef
 ): Future[Result[seq[(Key, SignedNameRecord)], ref CatchableError]] {.
     async: (raises: [CancelledError])
