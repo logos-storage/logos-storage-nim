@@ -45,7 +45,7 @@ jobs:
       ## Part 1 Tests ##
       - name: Unit tests
         if: matrix.tests == 'unittest' || matrix.tests == 'all'
-        run: make USE_LIBBACKTRACE=0 test
+        run: make test
 
       ## Part 2 Tests ##
       - name: Integration tests
