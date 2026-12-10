@@ -823,7 +823,7 @@ proc initNamesApi(
       return RestApiResponse.error(Http500, error.msg, headers = headers)
 
     return RestApiResponse.response(
-      serde.toJson(publishedNames(records)),
+      serde.toJson(publishedNames(records.mapIt(it[1]))),
       contentType = "application/json",
       headers = headers,
     )
