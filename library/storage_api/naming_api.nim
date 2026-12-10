@@ -4,6 +4,7 @@ import results
 import ffi
 import libp2p
 import serde/json as serde
+import sequtils
 import ../declare_lib
 import ../../storage/naming/dht
 import ../../storage/naming/publisher
@@ -55,7 +56,7 @@ proc storage_name_list(self: Storage): Future[Result[string, string]] {.ffi.} =
     let records = (await self.namePublisher.getNameRecords()).valueOr:
       return err("Failed to list the names: " & error.msg)
 
-    return ok(serde.toJson(publishedNames(records)))
+    return ok(serde.toJson(publishedNames(records.mapIt(it[1]))))
   except CancelledError:
     return err("Failed to list the names: operation cancelled.")
 
