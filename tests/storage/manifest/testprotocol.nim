@@ -1,3 +1,5 @@
+import std/sequtils
+
 import pkg/chronos
 import pkg/questionable/results
 
@@ -27,6 +29,50 @@ type
     calls: seq[PeerId]
 
   FailingStore = ref object of BlockStore
+
+  ReplyDiscovery = ref object of Discovery
+    replies: seq[seq[PeerRecord]]
+
+  RefusingTransport = ref object of PeerTransport
+    calls: seq[PeerId]
+
+  MockTransport = ref object of PeerTransport
+    active, maxActive: int
+    release: AsyncEvent
+
+method findBatches(
+    d: ReplyDiscovery,
+    cid: Cid,
+    useMix: bool,
+    deadline: Moment,
+    deliver: ProviderBatchHandler,
+): Future[?!void] {.async: (raises: [CancelledError]).} =
+  for reply in d.replies:
+    deliver(reply)
+  return success()
+
+method kind(self: RefusingTransport): DownloadTransport =
+  DownloadTransport.Mix
+
+method dial(
+    self: RefusingTransport, peer: PeerRecord, codec: string
+): Future[?!Connection] {.async: (raises: [CatchableError]).} =
+  self.calls.add(peer.peerId)
+  return failure("refused")
+
+method kind(self: MockTransport): DownloadTransport =
+  DownloadTransport.Mix
+
+method dial(
+    self: MockTransport, peer: PeerRecord, codec: string
+): Future[?!Connection] {.async: (raises: [CatchableError]).} =
+  inc self.active
+  self.maxActive = max(self.maxActive, self.active)
+  try:
+    await self.release.wait()
+    return failure("held")
+  finally:
+    dec self.active
 
 method getBlock(
     self: FailingStore, cid: Cid
@@ -165,17 +211,15 @@ asyncchecksuite "Manifest protocol":
       )
     ).isErr
 
-  test "Mix queues unique fallbacks while the first fetch is outstanding":
+  test "Mix gets the manifest from the second proxy reply while the first reply's peer never answers":
     clientProto.discovery = batches
     let fetch = clientProto.fetchManifest(manifestBlk.cid, true, gated)
     await gated.started.wait().wait(5.seconds)
     batches.release.fire()
-    await batches.delivered.wait().wait(5.seconds)
-    check gated.calls == @[batches.first.peerId]
-    gated.release.fire()
     check:
       (await fetch.wait(5.seconds)).tryGet().treeCid == manifest.treeCid
       gated.calls == @[batches.first.peerId, batches.fallback.peerId]
+      gated.ended.isSet
       batches.stopped
 
   test "Mix waits for another batch after the first peer times out":
@@ -258,11 +302,77 @@ asyncchecksuite "Manifest protocol":
     check:
       fetched.isErr
       fetched.error.msg ==
-        "Unable to store manifest: " & Manifest.decode(invalid).error.msg
+        "Unable to decode manifest: " & Manifest.decode(invalid).error.msg
       batches.stopped
       batches.attempts == 1
       gated.calls == @[batches.first.peerId]
       not (await clientStore.hasBlock(invalid.cid)).tryGet()
+
+  test "Mix now asks at most MaxProvidersPerReply new providers from each proxy reply":
+    var first, second: seq[PeerRecord]
+    for _ in 0 ..< MaxProvidersPerReply + 8:
+      first.add(PeerRecord.example)
+    second = first[0 ..< MaxProvidersPerReply div 2]
+    for _ in 0 ..< MaxProvidersPerReply + 8:
+      second.add(PeerRecord.example)
+
+    let refusing = RefusingTransport()
+    clientProto.discovery = ReplyDiscovery(replies: @[first, second])
+    let fetched =
+      await clientProto.fetchManifest(manifestBlk.cid, true, refusing).wait(5.seconds)
+    check:
+      fetched.isErr
+      refusing.calls.len == 2 * MaxProvidersPerReply
+      refusing.calls.deduplicate.len == refusing.calls.len
+
+  test "Mix gets the manifest from another provider of the same reply while one never answers":
+    clientProto.discovery =
+      ReplyDiscovery(replies: @[@[batches.first, batches.fallback]])
+    let fetched =
+      await clientProto.fetchManifest(manifestBlk.cid, true, gated).wait(5.seconds)
+    check fetched.tryGet().treeCid == manifest.treeCid
+
+  test "Mix runs at most MaxConcurrentManifestFetches manifest fetches at a time":
+    var reply: seq[PeerRecord]
+    for _ in 0 ..< MaxConcurrentManifestFetches + 3:
+      reply.add(PeerRecord.example)
+    let mock = MockTransport(release: newAsyncEvent())
+    clientProto.discovery = ReplyDiscovery(replies: @[reply])
+    let fetch = clientProto.fetchManifest(manifestBlk.cid, true, mock)
+    await sleepAsync(100.milliseconds)
+    check:
+      mock.active == MaxConcurrentManifestFetches
+      mock.maxActive == MaxConcurrentManifestFetches
+    await fetch.cancelAndWait()
+    check mock.active == 0
+
+  test "Concurrent manifest searches split ManifestConcurrentFetchBudget":
+    var reply: seq[PeerRecord]
+    for _ in 0 ..< MaxProvidersPerReply:
+      reply.add(PeerRecord.example)
+    clientProto.discovery = ReplyDiscovery(replies: @[reply])
+    let
+      mock = MockTransport(release: newAsyncEvent())
+      searches = ManifestConcurrentFetchBudget div MaxConcurrentManifestFetches
+      share = ManifestConcurrentFetchBudget div (searches + 1)
+    var fetches =
+      (0 ..< searches).mapIt(clientProto.fetchManifest(manifestBlk.cid, true, mock))
+    await sleepAsync(100.milliseconds)
+    check mock.active == ManifestConcurrentFetchBudget
+
+    fetches.add(clientProto.fetchManifest(manifestBlk.cid, true, mock))
+    await sleepAsync(100.milliseconds)
+    check mock.active == ManifestConcurrentFetchBudget + share
+
+    let released = mock.release
+    mock.release = newAsyncEvent()
+    released.fire()
+    await sleepAsync(100.milliseconds)
+    check mock.active == (searches + 1) * share
+
+    for fetch in fetches:
+      await fetch.cancelAndWait()
+    check mock.active == 0
 
   test "A peer reporting NotFound leaves a later provider eligible":
     let emptyPeer = newStandardSwitch()
