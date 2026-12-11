@@ -201,7 +201,7 @@ proc refresh*(
   ## Advertises a signed name record of the name in the DHT. The name record
   ## can be signed by another key than the node's key. The node doesn't keep
   ## it in its metadata store. It fails when the name record is not valid,
-  ## when the node holds a newer one, or when no peer stores it.
+  ## when this node holds a newer one, or when no peer stores it.
   # `putValue` (libp2p/protocols/kademlia/put.nim):
   # - `isValid` on the name record
   # - `select` on [name record, stored name record]

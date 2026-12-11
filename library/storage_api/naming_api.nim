@@ -63,7 +63,7 @@ proc storage_name_list(self: Storage): Future[Result[string, string]] {.ffi.} =
 proc storage_name_refresh(
     self: Storage, nameKey: string, record: string
 ): Future[Result[string, string]] {.ffi.} =
-  ## Advertises the signed name record, in base64url, in the DHT.
+  ## Advertises a signed name record in the DHT. A name record is provided as the CBOR-serialized (as per the spec), base64Url encoded representation of it.
   let name = parseName(nameKey).valueOr:
     return err("Failed to refresh the name: " & error.msg)
 
