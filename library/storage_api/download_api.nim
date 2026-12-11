@@ -27,12 +27,12 @@ type
 var downloadSessions {.threadvar.}: Table[DownloadSessionId, DownloadSession]
 # Table from cid to the retrieve of a download_init that has not replied yet.
 # download_cancel cancels this retrieve to stop the search.
-var pendingDownloads {.threadvar.}: Table[DownloadSessionId, FutureBase]
+var pendingDownloadRequests {.threadvar.}: Table[DownloadSessionId, FutureBase]
 
 proc resetDownloadSessions*() =
   ## The ctor calls this: nim-ffi hands a recycled FFI thread to the next context.
   downloadSessions.clear()
-  pendingDownloads.clear()
+  pendingDownloadRequests.clear()
 
 proc openDownload(
     self: Storage,
@@ -48,16 +48,16 @@ proc openDownload(
     return ok(session[])
 
   # Refused, so a second caller cannot open a duplicate session meanwhile.
-  if $cid in pendingDownloads:
+  if $cid in pendingDownloadRequests:
     return err("Failed to init the download: the download of this cid is starting.")
 
   let transport = if isPrivate: DownloadTransport.Mix else: DownloadTransport.Direct
   let fut = self.node.retrieve(cid, local, advertise, transport)
 
-  pendingDownloads[$cid] = FutureBase(fut)
+  pendingDownloadRequests[$cid] = fut
 
   defer:
-    pendingDownloads.del($cid)
+    pendingDownloadRequests.del($cid)
 
   var stream: LPStream
   try:
@@ -198,7 +198,7 @@ proc storage_download_cancel(
   let parsed = Cid.init(cid).valueOr:
     return err("Failed to cancel: cannot parse cid: " & cid)
 
-  let fut = pendingDownloads.getOrDefault($parsed)
+  let fut = pendingDownloadRequests.getOrDefault($parsed)
   if not fut.isNil:
     await fut.cancelAndWait()
     return ok("")

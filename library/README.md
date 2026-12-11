@@ -188,13 +188,9 @@ The name API lets you point a DHT key, represented as a CID, to a dataset CID. T
 
 `name_stop_publishing` deletes the persisted name record of the `label`. The node stops advertising it. The name record stays in the DHT until it expires.
 
-<<<<<<< HEAD
-`name_refresh` advertises the `record` in the DHT, a signed name record in base64url, without persisting it. The call fails when the `record` is not valid for the `nameKey`, when the node holds a newer one, or when no peer stores it.
-=======
 `name_list` returns the names the node publishes: one entry per `label`, with its `cid` and its `nameKey`.
 
-`name_refresh` reads the name record of the `nameKey` in the DHT and advertises it again, unchanged. Any node can refresh any name. The call fails when the DHT doesn't have a name record for the `nameKey`.
->>>>>>> master
+`name_refresh` advertises the `record` in the DHT without persisting it. Name records must be provided in their canonical CBOR serialization, in base64Url encoding. The call fails when the `record` is not valid for the `nameKey`, when the node holds a newer one, or when no peer stores it.
 
 `name_resolve` and `name_resolve_key` read the name record in the DHT and return its CID. They return an empty string when the DHT doesn't have a name record.
 

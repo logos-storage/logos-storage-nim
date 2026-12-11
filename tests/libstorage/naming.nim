@@ -95,7 +95,7 @@ asyncchecksuite "Libstorage - names":
       check "Failed to refresh the name: " in res.error
       check "not base64url" in res.error
 
-  test "refresh refuses a name record that is not valid":
+  test "refresh refuses a name record whose label doesn't match the name key":
     let
       privateKey = PrivateKey.random(newRng()).get()
       catalogName = name(privateKey.getPublicKey().get(), "catalog").get()
