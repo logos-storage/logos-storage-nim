@@ -170,6 +170,9 @@ in stdenv.mkDerivation rec {
     if [ -f build/storage${lib.optionalString isWindows ".exe"} ]; then
       mkdir -p $out/bin
       cp build/storage${lib.optionalString isWindows ".exe"} $out/bin/
+    elif [ -f build/name_record${lib.optionalString isWindows ".exe"} ]; then
+      mkdir -p $out/bin
+      cp build/name_record${lib.optionalString isWindows ".exe"} $out/bin/
     else
       mkdir -p $out/lib $out/include/generated${lib.optionalString isWindows " $out/bin"}
       if [ -f build/libstorage.${libExt} ]; then
@@ -195,6 +198,7 @@ in stdenv.mkDerivation rec {
     description = "Logos Storage storage system";
     homepage = "https://github.com/logos-storage/logos-storage-nim";
     license = licenses.mit;
+    mainProgram = if targets == ["nameRecord"] then "name_record" else "storage";
     platforms = stableSystems ++ platforms.windows;
   };
 }

@@ -1,0 +1,3 @@
+// Made by tools/name_record with a throwaway key, expires in 100 years.
+#define REFRESH_NAME_KEY "zE2PfUh7A1Zr2sF1VbvfCR6yDoqjqyMvG45k2J7t7Mox6J18soFm"
+#define REFRESH_RECORD "CiUIAhIhAroQyCU4-gAT2oqn7BbRQVm6m--2-YNWlIid3qrqsebGEgOFmgMaYaVndmVyc2lvbgFlbGFiZWxncmVmcmVzaGNjaWRYJgGBmgMSIO8-e1YFCmbdPL52jdlUvYYsiJjPfnXDtqvBJDSAvLwNZnNlcW51bQFqZXhwaXJhdGlvbsEbAAAAAScFTsgqRjBEAiB4tZDYW7BaT3YfC584JqBBM22e_GkWAba4Lh7novhvYAIgYm9-qYV8YwQ-YYiTtwFGVQFeov5sFLomH0qaAiZXP3o"

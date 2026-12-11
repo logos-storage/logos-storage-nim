@@ -17,7 +17,8 @@
 ## HTTP API
 
 - The HTTP API is not public. It is for testing and debugging only.
-- One exception: it uploads Logos packages into the Package Downloader Module for [package releases](https://github.com/logos-co/logos-modules-release#releasing-a-module).
+- First exception: it uploads Logos packages into the Package Downloader Module for [package releases](https://github.com/logos-co/logos-modules-release#releasing-a-module).
+- Second exception: a CI publishes a name with the refresh call.
 
 ## Network
 

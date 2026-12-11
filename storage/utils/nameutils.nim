@@ -9,8 +9,12 @@
 
 {.push raises: [].}
 
+import std/strutils
+from std/times import getTime, toUnix
+
 import pkg/libp2p
 import pkg/questionable/results
+import pkg/stew/base64
 import pkg/serde/json
 
 import ../naming/dht
@@ -48,10 +52,10 @@ proc parseName*(nameKey: string): Result[Name, ref CatchableError] =
   let cid = Cid.init(nameKey).valueOr:
     return failure("invalid name key: " & $error)
 
-  let parsed = nameFromNameKey(cid.data.buffer).valueOr:
+  let name = parseNameKey(cid.data.buffer).valueOr:
     return failure("invalid name key: " & error.msg)
 
-  return ok(parsed)
+  return ok(name)
 
 proc parsePublicKey*(peerId: string): Result[PublicKey, ref CatchableError] =
   ## The public key of a peer ID string.
@@ -64,3 +68,22 @@ proc parsePublicKey*(peerId: string): Result[PublicKey, ref CatchableError] =
     return failure("the peer ID doesn't have a public key")
 
   return ok(publicKey)
+
+proc parseNameRecord*(
+    name: Name, record: string, now: int64 = getTime().toUnix()
+): Result[seq[byte], ref CatchableError] =
+  ## The bytes of a valid signed name record of the name, in base64url. `now` is
+  ## in Unix seconds.
+  var bytes: seq[byte]
+
+  try:
+    bytes = Base64Url.decode(record.strip())
+  except Base64Error:
+    return failure("The name record is not base64url")
+
+  # Validates the name record before the DHT does, to give the exact reason of
+  # a refusal.
+  validate(name, bytes, now).isOkOr:
+    return err(error)
+
+  ok(bytes)

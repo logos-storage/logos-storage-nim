@@ -8,6 +8,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "../../library/libstorage.h"
+#include "refresh_record.h"
 
 /* Provide realpath on Windows (not available on some MSVC/MinGW setups) */
 #if defined(_WIN32) || defined(_WIN64)
@@ -1179,11 +1180,11 @@ static int name_stop_publishing(StorageCtx *storage_ctx, const char *label)
     return is_resp_ok(r, NULL);
 }
 
-static int name_refresh(StorageCtx *storage_ctx, const char *name)
+static int name_refresh(StorageCtx *storage_ctx, const char *name, const char *record)
 {
     Resp *r = alloc_resp();
 
-    if (storage_ctx_name_refresh(storage_ctx, name, on_str_reply, r) != RET_OK)
+    if (storage_ctx_name_refresh(storage_ctx, name, record, on_str_reply, r) != RET_OK)
     {
         free_resp(r);
         return RET_ERR;
@@ -1268,24 +1269,15 @@ int check_name_stop_publishing(StorageCtx *storage_ctx, const char *cid)
 
 // A refresh needs a peer that stores the name record, so a second node,
 // bootstrapped on the first one, refreshes it.
-int check_name_refresh(StorageCtx *storage_ctx, const char *cid)
+int check_name_refresh(StorageCtx *storage_ctx)
 {
-    char *name = NULL;
     char *spr = NULL;
     char cfg[4096];
-
-    if (name_publish(storage_ctx, "refresh", cid, 1, &name) != RET_OK)
-    {
-        fprintf(stderr, "publish failed: %s\n", name ? name : "(null)");
-        free(name);
-        return RET_ERR;
-    }
 
     if (get_spr(storage_ctx, &spr) != RET_OK)
     {
         fprintf(stderr, "spr failed: %s\n", spr ? spr : "(null)");
         free(spr);
-        free(name);
         return RET_ERR;
     }
 
@@ -1299,7 +1291,6 @@ int check_name_refresh(StorageCtx *storage_ctx, const char *cid)
     if (len < 0 || (size_t)len >= sizeof(cfg))
     {
         fprintf(stderr, "the config of the second node is too long\n");
-        free(name);
         return RET_ERR;
     }
 
@@ -1307,7 +1298,6 @@ int check_name_refresh(StorageCtx *storage_ctx, const char *cid)
 
     if (!peer_ctx)
     {
-        free(name);
         return RET_ERR;
     }
 
@@ -1315,13 +1305,10 @@ int check_name_refresh(StorageCtx *storage_ctx, const char *cid)
     {
         fprintf(stderr, "start of the second node failed\n");
         storage_ctx_destroy(peer_ctx);
-        free(name);
         return RET_ERR;
     }
 
-    int ret = name_refresh(peer_ctx, name);
-
-    free(name);
+    int ret = name_refresh(peer_ctx, REFRESH_NAME_KEY, REFRESH_RECORD);
 
     if (cleanup(peer_ctx) != RET_OK)
     {
@@ -1592,7 +1579,7 @@ int main(void)
     RUN_TEST(check_advertise(storage_ctx, cid, true));
     RUN_TEST(check_name_resolve(storage_ctx, cid));
     RUN_TEST(check_name_stop_publishing(storage_ctx, cid));
-    RUN_TEST(check_name_refresh(storage_ctx, cid));
+    RUN_TEST(check_name_refresh(storage_ctx));
     RUN_TEST(check_name_resolve_key(storage_ctx, cid));
     RUN_TEST(check_name_is_key(storage_ctx, cid));
     RUN_TEST(check_name_list(storage_ctx, cid));
