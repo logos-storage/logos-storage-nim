@@ -349,6 +349,9 @@ proc stop*(s: StorageServer) {.async.} =
     if not stop.finished():
       # XXX not sure this doesn't have any ill effects.
       warn "Switch stop timed out, continuing", timeout = SwitchStopTimeout
+      # Close the listener and the connections now, otherwise they stay open.
+      for transport in s.storageNode.switch.transports:
+        await transport.stop()
 
   var futures =
     @[stopSwitch(), s.storageNode.stop(), s.repoStore.stop(), s.maintenance.stop()]
