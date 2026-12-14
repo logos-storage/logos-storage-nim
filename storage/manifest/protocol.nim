@@ -9,13 +9,13 @@
 
 {.push raises: [].}
 
-import std/[deques, sets]
+import std/[algorithm, hashes, sequtils, sets]
 
 import pkg/chronos
 import pkg/libp2p
 import pkg/questionable
 import pkg/questionable/results
-import pkg/stew/endians2
+import pkg/stew/[byteutils, endians2]
 
 import ../blocktype as bt
 import ../discovery
@@ -58,6 +58,36 @@ type
   ManifestFetchStatus* = enum
     Found = 0
     NotFound = 1
+
+  ProviderKey = object
+    peerId: PeerId
+    addrs: seq[string]
+
+  ProviderEntry = object
+    record: PeerRecord
+    key: ProviderKey
+
+  ReplyBucket = object
+    providers: seq[ProviderEntry]
+    taken: int
+
+proc hash(key: ProviderKey): Hash =
+  var h: Hash = 0
+  h = h !& hash(key.peerId)
+  h = h !& hash(key.addrs)
+  !$h
+
+proc providerKey(peer: PeerRecord, useMix: bool): ProviderKey =
+  let rawAddrs =
+    if useMix:
+      normalizedMixAddresses(peer.peerId, peer.addresses.mapIt(it.address))
+    else:
+      peer.addresses.mapIt(it.address)
+  var addrs = newSeqOfCap[string](rawAddrs.len)
+  for address in rawAddrs:
+    addrs.add(string.fromBytes(address.data.buffer))
+  addrs.sort()
+  ProviderKey(peerId: peer.peerId, addrs: addrs.deduplicate(isSorted = true))
 
 proc writeManifestResponse(
     conn: Connection, status: ManifestFetchStatus, data: seq[byte] = @[]
@@ -219,34 +249,41 @@ proc fetchManifest*(
 
       let useMix = transport.kind == DownloadTransport.Mix
       var
-        seen: HashSet[PeerId]
-        replies: seq[Deque[PeerRecord]]
+        seen: HashSet[ProviderKey]
+        replies: seq[ReplyBucket]
         nextReply = 0
         fetches: seq[Future[?!bt.Block].Raising([CancelledError])]
         added = newFuture[void]("ManifestProtocol.providersAdded")
 
       proc receive(batch: seq[PeerRecord]) =
-        var shuffled = batch
-        Rng.instance().shuffle(shuffled)
-        var providers: Deque[PeerRecord]
-        for peer in shuffled:
-          if providers.len >= MaxProvidersPerReply:
-            break
-          if not useMix or not seen.containsOrIncl(peer.peerId):
-            providers.addLast(peer)
+        var
+          batchSeen: HashSet[ProviderKey]
+          providers = newSeqOfCap[ProviderEntry](batch.len)
+        for peer in batch:
+          let key = providerKey(peer, useMix)
+          if not batchSeen.containsOrIncl(key):
+            providers.add(ProviderEntry(record: peer, key: key))
         if providers.len > 0:
-          replies.add(providers)
+          Rng.instance().shuffle(providers)
+          replies.add(ReplyBucket(providers: providers, taken: 0))
           if not added.finished:
             added.complete()
 
-      # Take the next provider from the replies in a round-robin manner
+      # Take the next unseen provider from the replies in round-robin order,
+      # enforcing MaxProvidersPerReply lazily on records handed to a worker.
       proc nextProvider(provider: var PeerRecord): bool =
         for _ in 0 ..< replies.len:
           let reply = nextReply mod replies.len
           inc nextReply
-          if replies[reply].len > 0:
-            provider = replies[reply].popFirst()
-            return true
+          while replies[reply].taken < MaxProvidersPerReply and
+              replies[reply].providers.len > 0:
+            let candidate = replies[reply].providers.pop()
+            if not seen.containsOrIncl(candidate.key):
+              inc replies[reply].taken
+              if replies[reply].taken >= MaxProvidersPerReply:
+                replies[reply].providers.setLen(0)
+              provider = candidate.record
+              return true
         false
 
       let lookup =

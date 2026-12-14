@@ -14,3 +14,13 @@ func mixAddresses*(
   for address in addresses:
     if MixPubInfo.fromMixAddress(address, Opt.some(peer)).isOk:
       result.add(address)
+
+func normalizedMixAddresses*(
+    peer: PeerId, addresses: openArray[MultiAddress]
+): seq[MultiAddress] =
+  ## Retain usable Mix addresses for `peer`, stripped to their canonical Mix form
+  ## (endpoint + /mix-transport payload, ignoring trailing components).
+  for address in addresses:
+    let info = MixPubInfo.fromMixAddress(address, Opt.some(peer)).valueOr:
+      continue
+    result.add(info.toMixAddress().valueOr(address))
