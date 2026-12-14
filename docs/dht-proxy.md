@@ -53,17 +53,19 @@ chosen in random order, each on its own stream. Until a proxy returns providers,
 a failed, timed-out or `NotFound` attempt frees its place for the next candidate.
 After the first provider list arrives, discovery starts no further attempts and
 still passes on lists from the attempts already in flight. Block discovery uses
-every list. A manifest fetch tries one provider at a time and keeps later distinct
-providers as fallbacks. The lookup succeeds, possibly with no providers, when at
-least one proxy answered. If every attempt fails, it returns an error without
-direct fallback.
+every list. A manifest fetch keeps one shuffled, deduplicated bucket per reply,
+draws unseen `(peerId, usable Mix addresses)` records round-robin across buckets
+with up to five concurrent provider fetches (`MaxConcurrentManifestFetches`),
+and lazily caps each reply at 32 fetched providers (`MaxProvidersPerReply`). The
+lookup succeeds, possibly with no providers, when at least one proxy answered.
+If every attempt fails, it returns an error without direct fallback.
 
 A lookup has a 60-second deadline. Each proxy attempt may use all the time left
 on it, covering session establishment, stream opening, and the request/response
 exchange. An attempt that replaces a failed or empty one starts later and gets
 only the time that remains. If the first five attempts stay silent until the
 deadline, no replacement starts. Timeout or cancellation cancels the exchange
-and closes its stream. A proxy may still finish a DHT search it has already
+and resets its stream. A proxy may still finish a DHT search it has already
 started.
 
 The proxy limits concurrent exchanges to

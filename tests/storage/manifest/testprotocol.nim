@@ -1,6 +1,10 @@
-import std/sequtils
+import std/[sequtils, sets]
 
 import pkg/chronos
+import pkg/libp2p/[multiaddress, routing_record]
+import pkg/libp2p_mix
+import pkg/libp2p_mix/[delay_strategy, pool]
+import pkg/libp2p_mix_transport/address/parse
 import pkg/questionable/results
 
 import pkg/storage/discovery
@@ -8,6 +12,7 @@ import pkg/storage/errors
 import pkg/storage/stores
 import pkg/storage/blocktype as bt
 import pkg/storage/manifest
+import pkg/storage/mix
 import pkg/storage/peertransport
 
 import ../../asynctest
@@ -32,8 +37,27 @@ type
 
   ReplyDiscovery = ref object of Discovery
     replies: seq[seq[PeerRecord]]
+    lookups: int
+
+  LateReplyDiscovery = ref object of Discovery
+    first, second: seq[PeerRecord]
+    gate: AsyncEvent
 
   RefusingTransport = ref object of PeerTransport
+    calls: seq[PeerId]
+
+  SelectiveMixTransport = ref object of PeerTransport
+    direct: PeerTransport
+    directTarget: PeerRecord
+    goodAddr: MultiAddress
+    calls: seq[PeerRecord]
+    triggerAt: int
+    reached: AsyncEvent
+
+  FlakyTransport = ref object of PeerTransport
+    direct: PeerTransport
+    useMix: bool
+    failures: int
     calls: seq[PeerId]
 
   MockTransport = ref object of PeerTransport
@@ -47,8 +71,21 @@ method findBatches(
     deadline: Moment,
     deliver: ProviderBatchHandler,
 ): Future[?!void] {.async: (raises: [CancelledError]).} =
+  inc d.lookups
   for reply in d.replies:
     deliver(reply)
+  return success()
+
+method findBatches(
+    d: LateReplyDiscovery,
+    cid: Cid,
+    useMix: bool,
+    deadline: Moment,
+    deliver: ProviderBatchHandler,
+): Future[?!void] {.async: (raises: [CancelledError]).} =
+  deliver(d.first)
+  await d.gate.wait()
+  deliver(d.second)
   return success()
 
 method kind(self: RefusingTransport): DownloadTransport =
@@ -59,6 +96,31 @@ method dial(
 ): Future[?!Connection] {.async: (raises: [CatchableError]).} =
   self.calls.add(peer.peerId)
   return failure("refused")
+
+method kind(self: SelectiveMixTransport): DownloadTransport =
+  DownloadTransport.Mix
+
+method dial(
+    self: SelectiveMixTransport, peer: PeerRecord, codec: string
+): Future[?!Connection] {.async: (raises: [CatchableError]).} =
+  self.calls.add(peer)
+  if self.triggerAt > 0 and self.calls.len >= self.triggerAt and not self.reached.isNil:
+    self.reached.fire()
+  if peer.addresses.anyIt(it.address == self.goodAddr):
+    return await self.direct.dial(self.directTarget, codec)
+  return failure("bad address")
+
+method kind(self: FlakyTransport): DownloadTransport =
+  if self.useMix: DownloadTransport.Mix else: DownloadTransport.Direct
+
+method dial(
+    self: FlakyTransport, peer: PeerRecord, codec: string
+): Future[?!Connection] {.async: (raises: [CatchableError]).} =
+  self.calls.add(peer.peerId)
+  if self.failures > 0:
+    dec self.failures
+    return failure("transient dial failure")
+  return await self.direct.dial(peer, codec)
 
 method kind(self: MockTransport): DownloadTransport =
   DownloadTransport.Mix
@@ -309,11 +371,13 @@ asyncchecksuite "Manifest protocol":
       not (await clientStore.hasBlock(invalid.cid)).tryGet()
 
   test "Mix now asks at most MaxProvidersPerReply new providers from each proxy reply":
-    var first, second: seq[PeerRecord]
-    for _ in 0 ..< MaxProvidersPerReply + 8:
+    var shared, first, second: seq[PeerRecord]
+    for _ in 0 ..< MaxProvidersPerReply div 2:
+      shared.add(PeerRecord.example)
+    first = shared
+    second = shared
+    for _ in 0 ..< MaxProvidersPerReply:
       first.add(PeerRecord.example)
-    second = first[0 ..< MaxProvidersPerReply div 2]
-    for _ in 0 ..< MaxProvidersPerReply + 8:
       second.add(PeerRecord.example)
 
     let refusing = RefusingTransport()
@@ -391,3 +455,263 @@ asyncchecksuite "Manifest protocol":
         batches.stopped
     finally:
       await emptyPeer.stop()
+
+  test "Mix poisoned first reply does not block a later good record for the same peer":
+    let
+      rng = newRng()
+      mixInfo = MixNodeInfo.generateRandom(0, rng)
+      badMixAddr = MixPubInfo
+        .init(
+          mixInfo.peerId,
+          MultiAddress.init("/ip4/127.0.0.1/tcp/1").tryGet(),
+          mixInfo.mixPubKey,
+          mixInfo.libp2pPubKey,
+        )
+        .toMixAddress()
+        .tryGet()
+      goodMixAddr = MixPubInfo
+        .init(
+          mixInfo.peerId,
+          MultiAddress.init("/ip4/127.0.0.1/tcp/4001").tryGet(),
+          mixInfo.mixPubKey,
+          mixInfo.libp2pPubKey,
+        )
+        .toMixAddress()
+        .tryGet()
+      gate = newAsyncEvent()
+      selective = SelectiveMixTransport(
+        direct: clientTransport,
+        directTarget: batches.fallback,
+        goodAddr: goodMixAddr,
+        triggerAt: 2,
+        reached: gate,
+      )
+    clientProto.discovery = LateReplyDiscovery(
+      first: @[
+        PeerRecord.init(mixInfo.peerId, @[]),
+        PeerRecord.init(mixInfo.peerId, @[badMixAddr]),
+      ],
+      second: @[PeerRecord.init(mixInfo.peerId, @[goodMixAddr])],
+      gate: gate,
+    )
+    let fetched =
+      await clientProto.fetchManifest(manifestBlk.cid, true, selective).wait(5.seconds)
+    check:
+      fetched.tryGet().treeCid == manifest.treeCid
+      selective.calls.len == 3
+
+  test "Mix canonicalizes provider keys across seqNo, order, duplicates, non-Mix addresses, and trailing components":
+    let
+      rng = newRng()
+      infos = MixNodeInfo.generateRandomMany(2, rng)
+      mixA = MixPubInfo
+        .init(
+          infos[0].peerId,
+          MultiAddress.init("/ip4/127.0.0.1/tcp/4001").tryGet(),
+          infos[0].mixPubKey,
+          infos[0].libp2pPubKey,
+        )
+        .toMixAddress()
+        .tryGet()
+      mixB = MixPubInfo
+        .init(
+          infos[0].peerId,
+          MultiAddress.init("/ip4/127.0.0.1/tcp/4002").tryGet(),
+          infos[0].mixPubKey,
+          infos[0].libp2pPubKey,
+        )
+        .toMixAddress()
+        .tryGet()
+      foreignMix = MixPubInfo
+        .init(
+          infos[1].peerId,
+          MultiAddress.init("/ip4/127.0.0.1/tcp/4003").tryGet(),
+          infos[1].mixPubKey,
+          infos[1].libp2pPubKey,
+        )
+        .toMixAddress()
+        .tryGet()
+      tcpAddr = MultiAddress.init("/ip4/127.0.0.1/tcp/5000").tryGet()
+    var mixAWithSuffix = mixA
+    mixAWithSuffix.append(MultiAddress.init("/p2p/" & $infos[0].peerId).tryGet()).tryGet()
+
+    let
+      first =
+        @[PeerRecord.init(infos[0].peerId, @[mixB, mixA, tcpAddr, mixA], seqNo = 1)]
+      second = @[
+        PeerRecord.init(
+          infos[0].peerId, @[mixAWithSuffix, mixB, foreignMix], seqNo = 99
+        )
+      ]
+      refusing = RefusingTransport()
+    clientProto.discovery = ReplyDiscovery(replies: @[first, second])
+    let fetched =
+      await clientProto.fetchManifest(manifestBlk.cid, true, refusing).wait(5.seconds)
+    check:
+      fetched.isErr
+      refusing.calls == @[infos[0].peerId]
+
+  test "Mix preserves h/(h+m) honest bucket share when honest replies overlap":
+    var
+      honest: seq[PeerRecord]
+      honestIds: HashSet[PeerId]
+      mal1, mal2: seq[PeerRecord]
+    for _ in 0 ..< 12:
+      let peer = PeerRecord.example
+      honest.add(peer)
+      honestIds.incl(peer.peerId)
+    for _ in 0 ..< MaxProvidersPerReply:
+      mal1.add(PeerRecord.example)
+      mal2.add(PeerRecord.example)
+
+    let refusing = RefusingTransport()
+    clientProto.discovery =
+      ReplyDiscovery(replies: @[honest, honest, honest, mal1, mal2])
+    let fetched =
+      await clientProto.fetchManifest(manifestBlk.cid, true, refusing).wait(5.seconds)
+    var honestInFirstTwoRounds = 0
+    for peerId in refusing.calls[0 ..< 10]:
+      if peerId in honestIds:
+        inc honestInFirstTwoRounds
+    check:
+      fetched.isErr
+      honestInFirstTwoRounds == 6
+      refusing.calls.len == honest.len + 2 * MaxProvidersPerReply
+      refusing.calls.deduplicate.len == refusing.calls.len
+
+  test "Mix fetches from a late honest reply after a malicious bucket exhausts MaxProvidersPerReply":
+    var malicious: seq[PeerRecord]
+    for _ in 0 ..< MaxProvidersPerReply + 16:
+      malicious.add(PeerRecord.example)
+
+    let
+      gate = newAsyncEvent()
+      goodAddr = batches.fallback.addresses[0].address
+      selective = SelectiveMixTransport(
+        direct: clientTransport,
+        directTarget: batches.fallback,
+        goodAddr: goodAddr,
+        triggerAt: MaxProvidersPerReply,
+        reached: gate,
+      )
+    clientProto.discovery =
+      LateReplyDiscovery(first: malicious, second: @[batches.fallback], gate: gate)
+    let fetched =
+      await clientProto.fetchManifest(manifestBlk.cid, true, selective).wait(5.seconds)
+    check:
+      fetched.tryGet().treeCid == manifest.treeCid
+      selective.calls.len == MaxProvidersPerReply + 1
+
+  test "Mix retries a transiently failing provider on a later attempt":
+    let
+      repeat = ReplyDiscovery(replies: @[@[batches.fallback]])
+      flaky = FlakyTransport(direct: clientTransport, useMix: true, failures: 1)
+    clientProto.discovery = repeat
+    clientProto.retries = 3
+    clientProto.retryDelay = 10.milliseconds
+    let fetched =
+      await clientProto.fetchManifest(manifestBlk.cid, true, flaky).wait(5.seconds)
+    check:
+      fetched.tryGet().treeCid == manifest.treeCid
+      repeat.lookups == 2
+      flaky.calls == @[batches.fallback.peerId, batches.fallback.peerId]
+
+  test "Direct retries a transiently failing provider on a later attempt":
+    let
+      repeat = ReplyDiscovery(replies: @[@[batches.fallback]])
+      flaky = FlakyTransport(direct: clientTransport, useMix: false, failures: 1)
+    clientProto.discovery = repeat
+    clientProto.retries = 3
+    clientProto.retryDelay = 10.milliseconds
+    let fetched =
+      await clientProto.fetchManifest(manifestBlk.cid, true, flaky).wait(5.seconds)
+    check:
+      fetched.tryGet().treeCid == manifest.treeCid
+      repeat.lookups == 2
+      flaky.calls == @[batches.fallback.peerId, batches.fallback.peerId]
+
+  test "Mix fetches manifest over concurrent distinct Mix addresses for the same peer without stalling":
+    let
+      rng = newRng()
+      listenAddr = MultiAddress.init("/ip4/127.0.0.1/tcp/0").tryGet()
+    var
+      infos = MixNodeInfo.generateRandomMany(5, rng)
+      switches: seq[Switch]
+      mixes: seq[MixProtocol]
+      transports: seq[MixTransport]
+    try:
+      for info in infos:
+        let
+          switch = SwitchBuilder
+            .new()
+            .withRng(rng)
+            .withPrivateKey(PrivateKey(scheme: Secp256k1, skkey: info.libp2pPrivKey))
+            .withAddress(listenAddr)
+            .withTcpTransport()
+            .withYamux()
+            .withNoise()
+            .build()
+          mix = MixProtocol.new(
+            info,
+            switch,
+            delayStrategy = Opt.some(DelayStrategy(NoSamplingDelayStrategy.new(rng))),
+          )
+        switch.mount(mix)
+        switches.add(switch)
+        mixes.add(mix)
+
+      let providerStore = CacheStore.new()
+      (await providerStore.putBlock(manifestBlk)).tryGet()
+      switches[^1].mount(ManifestProtocol.new(providerStore, MockDiscovery.new()))
+
+      for index in 0 ..< switches.len:
+        await switches[index].start()
+        infos[index].multiAddr = switches[index].peerInfo.listenAddrs[0]
+        mixes[index].setLocalMultiAddr(infos[index].multiAddr).tryGet()
+      for index, mix in mixes:
+        mix.nodePool.add(infos.includeAllExcept(infos[index]))
+        await mix.start()
+      for index in [0, 4]:
+        let transport = newMixTransport(mixes[index])
+        (await transport.start()).tryGet()
+        transports.add(transport)
+
+      let
+        providerInfo = mixes[^1].localMixPubInfo.tryGet()
+        goodMixAddr = providerInfo.toMixAddress().tryGet()
+        wrongKey = MixNodeInfo.generateRandom(0, rng)
+        badMixAddr = MixPubInfo
+          .init(
+            providerInfo.peerId, providerInfo.multiAddr, wrongKey.mixPubKey,
+            providerInfo.libp2pPubKey,
+          )
+          .toMixAddress()
+          .tryGet()
+        mixClientTransport = MixPeerTransport.new(transports[0])
+        mixDiscovery = ReplyDiscovery(
+          replies: @[
+            @[PeerRecord.init(providerInfo.peerId, @[badMixAddr])],
+            @[PeerRecord.init(providerInfo.peerId, @[goodMixAddr])],
+          ]
+        )
+        mixClientProto = ManifestProtocol.new(
+          CacheStore.new(), mixDiscovery, retries = 1, fetchTimeout = 15.seconds
+        )
+      defer:
+        mixClientTransport.stop()
+
+      let fetched = (
+        await mixClientProto
+          .fetchManifest(
+            manifestBlk.cid, advertise = false, transport = mixClientTransport
+          )
+          .wait(10.seconds)
+      ).tryGet()
+      check fetched.treeCid == manifest.treeCid
+    finally:
+      for transport in transports:
+        await transport.stop()
+      for mix in mixes:
+        await mix.stop()
+      for switch in switches:
+        await switch.stop()

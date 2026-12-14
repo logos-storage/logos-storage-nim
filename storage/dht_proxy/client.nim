@@ -77,18 +77,24 @@ proc isReady(mixProto: MixProtocol): bool =
 proc exchange(
     transport: PeerTransport, proxy: PeerRecord, request: LookupRequest
 ): Future[?!LookupResult] {.async: (raises: [CancelledError]).} =
-  var conn: Connection
+  var
+    conn: Connection
+    cancelled = false
   try:
     conn = (await transport.dial(proxy, DhtProxyCodec)).valueOr:
       return failure("Failed to open MixTransport stream: " & error.msg)
     return await requestLookup(conn, request)
   except CancelledError as exc:
+    cancelled = true
     raise exc
   except CatchableError as exc:
     return failure("Mix lookup failed: " & exc.msg)
   finally:
     if not conn.isNil:
-      await noCancel conn.close()
+      if cancelled:
+        await noCancel conn.reset()
+      else:
+        await noCancel conn.close()
 
 proc lookupProviders*(
     mixProto: MixProtocol,

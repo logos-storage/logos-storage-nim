@@ -555,8 +555,8 @@
       }
     },
     "libp2p_mix_transport": {
-      "version": "#v0.1.1",
-      "vcsRevision": "7747132138804090006e3d9b26e85feb25a52c64",
+      "version": "#619fd3146075caa4fb8cf81dd9f379a201cba386",
+      "vcsRevision": "619fd3146075caa4fb8cf81dd9f379a201cba386",
       "url": "https://github.com/logos-storage/libp2p-mix-transport",
       "downloadMethod": "git",
       "dependencies": [
@@ -569,7 +569,7 @@
         "results"
       ],
       "checksums": {
-        "sha1": "827944c773d61690b2ea8775fe4324918df9fb48"
+        "sha1": "02fb1f919d53322979030b7379a55ebf925e4edc"
       }
     },
     "zippy": {
