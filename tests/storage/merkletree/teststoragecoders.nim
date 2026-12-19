@@ -34,7 +34,7 @@ suite "Merkletree - coders":
       proof = tree.getProof(4).tryGet()
 
     check:
-      proof.verify(tree.leaves[4], tree.root.tryGet).isOk
+      proof.verify(tree.leaves[4], tree.root.tryGet) == success(true)
 
     let
       encodedBytes = proof.encode()
