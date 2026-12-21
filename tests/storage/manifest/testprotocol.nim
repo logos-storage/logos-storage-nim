@@ -217,7 +217,7 @@ asyncchecksuite "Manifest protocol":
     let fetched = await clientProto.fetchManifest(blockCid, true, gated).wait(5.seconds)
     check:
       fetched.isErr
-      fetched.error of BlockNotFoundError
+      fetched.error of InvalidManifestCidError
       fetched.error.msg == "CID has invalid content type for manifest " & $blockCid
       batches.attempts == 0
       gated.calls.len == 0

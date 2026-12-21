@@ -207,7 +207,9 @@ proc fetchManifest*(
 
   if not isManifest:
     return failure(
-      (ref BlockNotFoundError)(msg: "CID has invalid content type for manifest " & $cid)
+      (ref InvalidManifestCidError)(
+        msg: "CID has invalid content type for manifest " & $cid
+      )
     )
 
   trace "Fetching manifest", cid

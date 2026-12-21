@@ -1,4 +1,7 @@
+import std/strutils
 import std/times
+import pkg/stew/byteutils
+import pkg/storage/blocktype as bt
 import pkg/storage/conf
 from pkg/libp2p import Cid, `$`
 import ../../asynctest
@@ -50,3 +53,37 @@ multinodesuite "Rest API validation":
     check:
       response.status == 400
       (await response.body) == "Incorrect Cid"
+
+  test "manifest endpoints return error 400 when the cid is not a manifest", config:
+    let
+      contents = repeat('a', DefaultBlockSize.int)
+      localBlockCid = bt.Block.new(contents.toBytes).tryGet().cid
+      nonManifestCid = bt.Block.new("not a manifest".toBytes).tryGet().cid
+
+    discard (await client.upload(contents)).get
+
+    let
+      networkResp = await client.downloadNoStream(nonManifestCid)
+      manifestResp = await client.downloadManifestOnly(nonManifestCid)
+      localResp = await client.downloadRaw($localBlockCid, local = true)
+
+    check:
+      networkResp.isErr
+      networkResp.error.msg == "400"
+      manifestResp.isErr
+      manifestResp.error.msg == "400"
+      localResp.status == 400
+      (await localResp.body) ==
+        "CID has invalid content type for manifest " & $localBlockCid
+
+  test "mix network stream returns error 400 when the cid is not a manifest",
+    NodeConfigs(clients: StorageConfigs.init(nodes = 1).withMixEnabled().some):
+    let
+      nonManifestCid = bt.Block.new("not a manifest".toBytes).tryGet().cid
+      response =
+        await client.downloadRaw($nonManifestCid, local = false, private = true)
+
+    check:
+      response.status == 400
+      (await response.body) ==
+        "CID has invalid content type for manifest " & $nonManifestCid

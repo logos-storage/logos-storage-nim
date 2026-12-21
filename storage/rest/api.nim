@@ -98,7 +98,11 @@ proc retrieveCid(
   var bytes = 0
   try:
     without stream =? (await node.retrieve(cid, local, advertise, transport)), error:
-      if error of BlockNotFoundError:
+      if error of InvalidManifestCidError:
+        resp.status = Http400
+        await resp.sendBody(error.msg)
+        return
+      elif error of BlockNotFoundError:
         resp.status = Http404
         await resp.sendBody(
           "The requested CID could not be retrieved (" & error.msg & ")."
@@ -114,7 +118,7 @@ proc retrieveCid(
     # It is ok to fetch again the manifest because it will hit the cache
     without manifest =? (await node.fetchManifest(cid, advertise, transport)), err:
       error "Failed to fetch manifest", err = err.msg
-      resp.status = Http404
+      resp.status = if err of InvalidManifestCidError: Http400 else: Http404
       await resp.sendBody(err.msg)
       return
 
@@ -441,7 +445,8 @@ proc initDataApi(node: StorageNodeRef, repoStore: RepoStore, router: var RestRou
 
     without manifest =? (await node.fetchManifest(cid.get(), advertise, transport)), err:
       error "Failed to fetch manifest", err = err.msg
-      return RestApiResponse.error(Http404, err.msg, headers = headers)
+      let status = if err of InvalidManifestCidError: Http400 else: Http404
+      return RestApiResponse.error(status, err.msg, headers = headers)
 
     # Start fetching the dataset in the background
     let md = ManifestDescriptor(manifest: manifest, manifestCid: cid.get())
@@ -565,7 +570,8 @@ proc initDataApi(node: StorageNodeRef, repoStore: RepoStore, router: var RestRou
 
     without manifest =? (await node.fetchManifest(cid.get(), advertise, transport)), err:
       error "Failed to fetch manifest", err = err.msg
-      return RestApiResponse.error(Http404, err.msg, headers = headers)
+      let status = if err of InvalidManifestCidError: Http400 else: Http404
+      return RestApiResponse.error(status, err.msg, headers = headers)
 
     let json = %formatManifest(cid.get(), manifest)
     return RestApiResponse.response($json, contentType = "application/json")
