@@ -269,11 +269,8 @@ proc validateBlockDeliveryView(self: BlockExcEngine, view: BlockDeliveryView): ?
   without treeRoot =? view.address.treeCid.mhash.mapFailure, err:
     return failure("Unable to get mhash from treeCid for block, nested err: " & err.msg)
 
-  without verified =? proof.verify(computedMhash, treeRoot), err:
+  if err =? proof.verify(computedMhash, treeRoot).errorOption:
     return failure("Unable to verify proof for block, nested err: " & err.msg)
-
-  if not verified:
-    return failure("Proof verification failed for block")
 
   return success()
 

@@ -224,7 +224,7 @@ asyncchecksuite "NetworkStore engine handlers":
     check otherProof.nleaves == validProof.nleaves
     check otherProof.verify(
       otherBlocks[1].cid.mhash.get(), tree.rootCid.get().mhash.get()
-    ) == success(false)
+    ).isErr
 
     proc deliveryView(
         blk: Block, buf: SharedBlocksBuffer, proof: StorageMerkleProof
