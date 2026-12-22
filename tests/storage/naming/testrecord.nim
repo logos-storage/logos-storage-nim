@@ -225,6 +225,24 @@ checksuite "Name record":
 
       check decodeNameRecord(bytes).isErr
 
+  test "refuses a name record whose CBOR payload repeats a key":
+    const
+      MapOf5Entries = 0xA5'u8
+      MapOf6Entries = 0xA6'u8
+
+    let fields = cborFields(newRecord(label))
+    var payload = Cbor.encode(fields)
+
+    # The first byte of a CBOR map gives its number of entries.
+    check payload[0] == MapOf5Entries
+
+    # The cid is added again as a 6th entry.
+    payload[0] = MapOf6Entries
+    payload.add(Cbor.encode("cid"))
+    payload.add(Cbor.encode(fields["cid"]))
+
+    check decodeNameRecord(signPayload(payload)).isErr
+
   test "refuses a name record whose CBOR payload has a field of the wrong type":
     let wrongText = CborValueRef(kind: CborValueKind.String, strVal: "1")
 
