@@ -369,6 +369,18 @@ asyncchecksuite "NAT - connecting to NAT servers":
     await fullSwitch.stop()
     await otherSwitch.stop()
 
+  test "connecting to service providers skips a server already connected":
+    let serverId = advertiserSwitch.peerInfo.peerId
+
+    discard await client.waitForProvider(AutonatServiceId, serverId)
+
+    for _ in 0 ..< 2:
+      await connectMissing(
+        client, clientSwitch, AutonatServiceId, client.autonatServers(), 1
+      )
+
+    check clientSwitch.connManager.connCount(serverId) == 1
+
 asyncchecksuite "NAT - AutoNAT helper target":
   var bootstrap, clientSwitch: Switch
   var client: Discovery
