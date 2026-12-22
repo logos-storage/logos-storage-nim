@@ -76,7 +76,6 @@ type
     natMapper*: Option[NatPortMapper]
     serviceProviders: Option[ServiceProviders]
     holePunchHandler: Option[connmanager.PeerEventHandler]
-    bootstrapDials: Future[void].Raising([CancelledError])
     mixAddressObserver: PeerInfoObserver
     mixMapper: AddressMapper
     mixTransport: MixTransport
@@ -263,31 +262,8 @@ proc start*(self: StorageServer) {.async.} =
   if self.config.nat.hasExtIp:
     self.storageNode.discovery.startAdvertisingServices()
 
-  # Dial bootstrap and discovered AutoNAT servers without delaying startup.
-  proc connectAutonatServer(record: PeerRecord) {.async: (raises: []).} =
-    try:
-      await self.storageNode.switch.connect(
-        record.peerId, record.addresses.mapIt(it.address)
-      )
-    except CancelledError:
-      discard
-    except CatchableError as e:
-      warn "Cannot connect to AutoNAT server", error = e.msg
-
-  proc connectBootstrapPeers() {.async: (raises: [CancelledError]).} =
-    let dials =
-      self.storageNode.discovery.autonatServers().mapIt(connectAutonatServer(it))
-    try:
-      await allFutures(dials)
-    except CancelledError as exc:
-      await noCancel allFutures(dials.mapIt(it.cancelAndWait()))
-      raise exc
-
-    # The provider check can force a second outbound dial to an unconnected peer.
-    if self.serviceProviders.isSome:
-      self.serviceProviders.get.start()
-
-  self.bootstrapDials = connectBootstrapPeers()
+  if self.serviceProviders.isSome:
+    self.serviceProviders.get.start()
 
   try:
     # AutoNAT is not in switch.services because we want to start it
@@ -302,10 +278,8 @@ proc start*(self: StorageServer) {.async.} =
 
     self.isStarted = true
   finally:
-    if not self.isStarted:
-      await noCancel self.bootstrapDials.cancelAndWait()
-      if self.serviceProviders.isSome:
-        await noCancel self.serviceProviders.get.stop()
+    if not self.isStarted and self.serviceProviders.isSome:
+      await noCancel self.serviceProviders.get.stop()
 
 proc stop*(s: StorageServer) {.async.} =
   if not s.isStarted:
@@ -313,8 +287,6 @@ proc stop*(s: StorageServer) {.async.} =
     return
 
   notice "Stopping Storage node"
-
-  await s.bootstrapDials.cancelAndWait()
 
   if s.natMapper.isSome:
     s.natMapper.get.stop()
@@ -793,7 +765,6 @@ proc new*(
       else:
         ServiceProviders.none,
     holePunchHandler: holePunchHandler,
-    bootstrapDials: Future[void].Raising([CancelledError])(),
     mixTransport: nil,
   )
 
