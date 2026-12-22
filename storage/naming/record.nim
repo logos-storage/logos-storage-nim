@@ -46,6 +46,9 @@ type
     key: seq[byte]
     label: string
 
+  NameRecordMap = object
+    fields: CborValueRef
+
 proc payloadDomain*(T: typedesc[NameRecord]): string =
   ## The signature domain of a name record, needed so that a signature made
   ## for other data can't be reused as a name record signature
@@ -142,13 +145,26 @@ proc checkLabel(label: string): Result[void, ref CatchableError] =
 
   ok()
 
+proc readValue(
+    r: var CborReader[DefaultFlavor], value: var NameRecordMap
+) {.raises: [IOError, SerializationError].} =
+  ## Reads the CBOR map of a name record key by key, to refuse a key that
+  ## appears twice.
+  value.fields = CborValueRef(kind: CborValueKind.Object)
+
+  r.parseObjectWithoutSkip(key):
+    if key in value.fields:
+      r.raiseUnexpectedValue("The name record has the `" & key & "` field twice")
+
+    value.fields[key] = r.parseValue()
+
 proc decodeFields(bytes: seq[byte]): Result[NameRecord, ref CatchableError] =
-  ## Decodes the CBOR map of a name record. Fails if a field is missing, has
-  ## the wrong type or is out of range.
+  ## Decodes the CBOR map of a name record. Fails if a field is missing, is
+  ## repeated, has the wrong type or is out of range.
   var fields: CborValueRef
 
   try:
-    fields = Cbor.decode(bytes, CborValueRef)
+    fields = Cbor.decode(bytes, NameRecordMap).fields
   except SerializationError as exc:
     return failure("The name record is not valid CBOR: " & exc.msg)
 
