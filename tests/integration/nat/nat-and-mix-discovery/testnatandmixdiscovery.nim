@@ -62,7 +62,7 @@ asyncchecksuite "Private downloads over discovered Mix relays and DHT proxies":
       if res.isOk:
         downloaded = res.get
         break
-      await sleepAsync(5_000)
+      await sleepAsync(chronos.seconds(5))
     check downloaded == contents
 
     check eventuallySafe(
