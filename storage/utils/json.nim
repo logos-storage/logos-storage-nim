@@ -1,5 +1,4 @@
 from pkg/libp2p import Cid, PeerId, MultiAddress, AddressInfo, init, `$`
-import pkg/contractabi
 import pkg/libp2p_mix/curve25519
 import pkg/serde/json
 import pkg/stew/byteutils

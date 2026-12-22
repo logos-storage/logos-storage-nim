@@ -11,6 +11,7 @@ import confutils/defs
 import libp2p except NATConfig
 import json_serialization
 import json_serialization/std/[options, net]
+import json_serialization/pkg/results as jsonResults
 import ../storage/conf
 import ../storage/utils
 import ../storage/utils/[keyutils, fileutils]
