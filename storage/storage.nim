@@ -246,7 +246,9 @@ proc start*(self: StorageServer) {.async.} =
       peerInfo.announcedAddrs =
         peerInfo.announcedAddrs.withMixAddress(mixProto, peerInfo.addressPolicy)
     else:
-      self.mixMapper = mixProto.addressMapper(peerInfo.addressPolicy)
+      let mixAddressManager =
+        if self.autonatService.isSome: self.storageNode.switch.addressManager else: nil
+      self.mixMapper = mixProto.addressMapper(peerInfo.addressPolicy, mixAddressManager)
       peerInfo.addressMappers.add(self.mixMapper)
     await peerInfo.update()
     await self.startMixTransport(mixProto)

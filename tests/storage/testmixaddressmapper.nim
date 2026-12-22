@@ -329,3 +329,178 @@ suite "Mix address mapper - announced MixTransport address":
     await switch.peerInfo.update()
     check localEndpoint() == $privateAddr
     check mixEndpoints(recordAddrs()) == @[localEndpoint()]
+
+suite "Mix address mapper - AddressManager confirmation gate":
+  test "unverified direct endpoint is skipped while circuit relay is adopted until confirmed":
+    let
+      mappedAddr = MultiAddress.init("/ip4/204.168.234.45/tcp/49152").expect("valid")
+      circuitAddr = MultiAddress
+        .init(
+          "/ip4/5.6.7.8/tcp/4002/p2p/16Uiu2HAmQu456Ae52JqPuqog6wCex47LLvNY8oHMBC4GRRtaStHs/p2p-circuit"
+        )
+        .expect("valid")
+
+    var nodeInfo = MixNodeInfo.generateRandom(0, Rng.instance().libp2pRng)
+    nodeInfo.multiAddr = mixUnsetMultiAddr()
+    let
+      mixPeerId = nodeInfo.peerId
+      key = PrivateKey(scheme: Secp256k1, skkey: nodeInfo.libp2pPrivKey)
+      switch = SwitchBuilder
+        .new()
+        .withRng(Rng.instance().libp2pRng)
+        .withPrivateKey(key)
+        .withAddresses(@[MultiAddress.init("/ip4/127.0.0.1/tcp/0").expect("valid")])
+        .withAddressManager(AddressManagerConfig(minCount: 1))
+        .withAddressPolicy(dialableMixAddressPolicy)
+        .withTcpTransport({ServerFlags.ReuseAddr})
+        .withNoise()
+        .withYamux()
+        .build()
+
+    await switch.start()
+    defer:
+      await switch.stop()
+
+    let
+      disc = Discovery.new(switch)
+      mixProto = MixProtocol.new(nodeInfo, switch)
+    disc.mixProto = mixProto
+
+    var
+      upnpAddrs: seq[MultiAddress] = @[]
+      relayAddrs: seq[MultiAddress] = @[]
+
+    let
+      upnpMapper: AddressMapper = proc(
+          listenAddrs: seq[MultiAddress]
+      ): Future[seq[MultiAddress]] {.async: (raises: [CancelledError]).} =
+        listenAddrs & upnpAddrs
+      relayMapper: AddressMapper = proc(
+          listenAddrs: seq[MultiAddress]
+      ): Future[seq[MultiAddress]] {.async: (raises: [CancelledError]).} =
+        listenAddrs & relayAddrs
+
+    switch.addressManager.addMapper(upnpMapper, AddrSource.Upnp)
+    switch.addressManager.addMapper(relayMapper, AddrSource.Circuit)
+    switch.peerInfo.addressMappers.add(
+      mixProto.addressMapper(switch.peerInfo.addressPolicy, switch.addressManager)
+    )
+    switch.peerInfo.addObserver(disc.mixAddressObserver())
+
+    proc mixEndpoints(addrs: seq[MultiAddress]): seq[string] =
+      for address in addrs:
+        if address.isMTAddress():
+          let info = MixPubInfo.fromMixAddress(address, Opt.some(mixPeerId)).expect(
+              "a MixTransport address of this node"
+            )
+          result.add($info.multiAddr)
+
+    # 1. Unverified UPnP mapped address is announced as plain multiaddr, but Mix skips it.
+    upnpAddrs = @[mappedAddr]
+    await switch.peerInfo.update()
+    check mappedAddr in switch.peerInfo.addrs
+    check mixEndpoints(switch.peerInfo.addrs).len == 0
+    check $mixProto.localMixPubInfo.tryGet().multiAddr == $mixUnsetMultiAddr()
+
+    # 2. Once AutoRelay reserves a circuit, Mix adopts the relay (not the unverified direct addr).
+    relayAddrs = @[circuitAddr]
+    await switch.peerInfo.update()
+    check mappedAddr in switch.peerInfo.addrs
+    check circuitAddr in switch.peerInfo.addrs
+    check mixEndpoints(switch.peerInfo.addrs) == @[$circuitAddr]
+    check $mixProto.localMixPubInfo.tryGet().multiAddr == $circuitAddr
+
+    # 3. Once AutoNAT confirms the direct address, AddressManager drops the redundant relay
+    #    and Mix switches cleanly to the confirmed direct endpoint.
+    discard switch.addressManager.update(mappedAddr, AddrState.Confirmed)
+    await switch.peerInfo.update()
+    check mappedAddr in switch.peerInfo.addrs
+    check circuitAddr notin switch.peerInfo.addrs
+    check mixEndpoints(switch.peerInfo.addrs) == @[$mappedAddr]
+    check $mixProto.localMixPubInfo.tryGet().multiAddr == $mappedAddr
+
+  test "unverified Autonat candidate is gated while ExplicitIp remains immediately eligible":
+    let
+      autonatAddr = MultiAddress.init("/ip4/1.2.3.4/tcp/43003").expect("valid")
+      confirmedAddr = MultiAddress.init("/ip4/1.2.3.4/tcp/49152").expect("valid")
+      explicitAddr = MultiAddress.init("/ip4/9.9.9.9/tcp/8070").expect("valid")
+
+    var nodeInfo = MixNodeInfo.generateRandom(0, Rng.instance().libp2pRng)
+    nodeInfo.multiAddr = mixUnsetMultiAddr()
+    let
+      mixPeerId = nodeInfo.peerId
+      key = PrivateKey(scheme: Secp256k1, skkey: nodeInfo.libp2pPrivKey)
+      switch = SwitchBuilder
+        .new()
+        .withRng(Rng.instance().libp2pRng)
+        .withPrivateKey(key)
+        .withAddresses(@[MultiAddress.init("/ip4/127.0.0.1/tcp/0").expect("valid")])
+        .withAddressManager(AddressManagerConfig(minCount: 1))
+        .withAddressPolicy(dialableMixAddressPolicy)
+        .withTcpTransport({ServerFlags.ReuseAddr})
+        .withNoise()
+        .withYamux()
+        .build()
+
+    await switch.start()
+    defer:
+      await switch.stop()
+
+    let
+      disc = Discovery.new(switch)
+      mixProto = MixProtocol.new(nodeInfo, switch)
+    disc.mixProto = mixProto
+
+    var
+      autonatAddrs: seq[MultiAddress] = @[]
+      upnpAddrs: seq[MultiAddress] = @[]
+      explicitAddrs: seq[MultiAddress] = @[]
+
+    let
+      autonatMapper: AddressMapper = proc(
+          listenAddrs: seq[MultiAddress]
+      ): Future[seq[MultiAddress]] {.async: (raises: [CancelledError]).} =
+        listenAddrs & autonatAddrs
+      upnpMapper: AddressMapper = proc(
+          listenAddrs: seq[MultiAddress]
+      ): Future[seq[MultiAddress]] {.async: (raises: [CancelledError]).} =
+        listenAddrs & upnpAddrs
+      explicitMapper: AddressMapper = proc(
+          listenAddrs: seq[MultiAddress]
+      ): Future[seq[MultiAddress]] {.async: (raises: [CancelledError]).} =
+        listenAddrs & explicitAddrs
+
+    switch.addressManager.addMapper(autonatMapper, AddrSource.Autonat)
+    switch.addressManager.addMapper(upnpMapper, AddrSource.Upnp)
+    switch.addressManager.addMapper(explicitMapper, AddrSource.ExplicitIp)
+    switch.peerInfo.addressMappers.add(
+      mixProto.addressMapper(switch.peerInfo.addressPolicy, switch.addressManager)
+    )
+    switch.peerInfo.addObserver(disc.mixAddressObserver())
+
+    proc mixEndpoints(addrs: seq[MultiAddress]): seq[string] =
+      for address in addrs:
+        if address.isMTAddress():
+          let info = MixPubInfo.fromMixAddress(address, Opt.some(mixPeerId)).expect(
+              "a MixTransport address of this node"
+            )
+          result.add($info.multiAddr)
+
+    # Unverified Autonat candidate ahead of confirmed UPnP candidate must be skipped.
+    autonatAddrs = @[autonatAddr]
+    upnpAddrs = @[confirmedAddr]
+    await switch.peerInfo.update()
+    discard switch.addressManager.update(confirmedAddr, AddrState.Confirmed)
+    await switch.peerInfo.update()
+
+    check autonatAddr in switch.peerInfo.addrs
+    check confirmedAddr in switch.peerInfo.addrs
+    check mixEndpoints(switch.peerInfo.addrs) == @[$confirmedAddr]
+    check $mixProto.localMixPubInfo.tryGet().multiAddr == $confirmedAddr
+
+    # Unverified ExplicitIp remains immediately eligible even when no confirmed addr exists.
+    upnpAddrs = @[]
+    explicitAddrs = @[explicitAddr]
+    await switch.peerInfo.update()
+    check mixEndpoints(switch.peerInfo.addrs) == @[$explicitAddr]
+    check $mixProto.localMixPubInfo.tryGet().multiAddr == $explicitAddr
