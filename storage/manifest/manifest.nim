@@ -24,6 +24,8 @@ import ../logutils
 
 # TODO: Manifest should be reworked to more concrete types,
 # perhaps using inheritance
+type InvalidManifestCidError* = object of StorageError
+
 type Manifest* {.proto2.} = ref object of RootObj
   manifestVersion {.serialize, fieldNumber: 1, required, pint.}: uint32
     # Manifest format version

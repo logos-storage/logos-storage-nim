@@ -211,6 +211,17 @@ asyncchecksuite "Manifest protocol":
       )
     ).isErr
 
+  test "Should reject a non-manifest CID before discovery or peer fetch":
+    let blockCid = bt.Block.new(data = @[1'u8, 2'u8, 3'u8]).tryGet().cid
+    clientProto.discovery = batches
+    let fetched = await clientProto.fetchManifest(blockCid, true, gated).wait(5.seconds)
+    check:
+      fetched.isErr
+      fetched.error of InvalidManifestCidError
+      fetched.error.msg == "CID has invalid content type for manifest " & $blockCid
+      batches.attempts == 0
+      gated.calls.len == 0
+
   test "Mix gets the manifest from the second proxy reply while the first reply's peer never answers":
     clientProto.discovery = batches
     let fetch = clientProto.fetchManifest(manifestBlk.cid, true, gated)

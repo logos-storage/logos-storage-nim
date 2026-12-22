@@ -1,8 +1,12 @@
+import std/[importutils, sets]
+
 import pkg/chronos
 import pkg/storage/stores
+import pkg/storage/merkletree
 import pkg/storage/blockexchange
 import pkg/storage/blockexchange/engine/engine {.all.}
 import pkg/storage/blockexchange/engine/scheduler {.all.}
+import pkg/storage/blockexchange/engine/swarm {.all.}
 import pkg/storage/blockexchange/engine/downloadmanager {.all.}
 import pkg/storage/blockexchange/engine/activedownload {.all.}
 import pkg/storage/chunker
@@ -12,6 +16,8 @@ import pkg/storage/blocktype as bt
 import ../../../asynctest
 import ../../examples
 import ../../helpers
+
+privateAccess(Swarm)
 
 proc waitForPeerInSwarm(
     download: ActiveDownload,
@@ -93,6 +99,60 @@ asyncchecksuite "BlockExchange - Short Block":
 
     let hasShortBlock = await dataset.blocks[^1].cid in leecher.localStore
     check not hasShortBlock
+    leecher.engine.releaseDownload(handle)
+
+asyncchecksuite "BlockExchange - Invalid Merkle Proof":
+  var
+    cluster: NodesCluster
+    badSeeder: NodesComponents
+    leecher: NodesComponents
+    dataset: TestDataset
+    otherDataset: TestDataset
+
+  setup:
+    cluster = await generateNodes(2, config = NodeConfig(findFreePorts: true))
+    badSeeder = cluster.components[0]
+    leecher = cluster.components[1]
+
+    let
+      blocks = await makeRandomBlocks(4 * 1024, 1024.NBytes)
+      otherBlocks = await makeRandomBlocks(4 * 1024, 1024.NBytes)
+    dataset = makeDataset(blocks).tryGet()
+    otherDataset = makeDataset(otherBlocks).tryGet()
+
+    # Serve self-consistent blocks + valid proofs from another dataset of the same
+    # size under the requested dataset's treeCid. Everything except the root check
+    # (proof.verify returning ok(false)) matches.
+    let targetRootCid = dataset.manifest.treeCid
+    for i, blk in otherDataset.blocks:
+      (await badSeeder.networkStore.putBlock(blk)).tryGet()
+      (
+        await badSeeder.networkStore.putCidAndProof(
+          targetRootCid, i, blk.cid, otherDataset.tree.getProof(i).tryGet()
+        )
+      ).tryGet()
+
+    await cluster.components.start()
+    await connectNodes(cluster)
+    leecher.mockProviders(@[badSeeder])
+
+  teardown:
+    await cluster.components.stop()
+
+  test "Should reject blocks whose Merkle proof fails root verification and ban peer":
+    let
+      badSeederId = badSeeder.switch.peerInfo.peerId
+      treeCid = dataset.manifest.treeCid
+      handle = leecher.engine.startTreeDownload(dataset.manifestDesc).tryGet()
+      download = leecher.downloadManager.getDownload(treeCid).get()
+
+    check eventually(badSeederId in download.getSwarm().bannedPeers)
+    check eventually(not leecher.switch.isConnected(badSeederId))
+
+    for i, blk in otherDataset.blocks:
+      check not (await blk.cid in leecher.localStore)
+      check not (await leecher.localStore.hasBlock(treeCid, i.Natural)).tryGet()
+
     leecher.engine.releaseDownload(handle)
 
 asyncchecksuite "BlockExchange - Presence Discovery":

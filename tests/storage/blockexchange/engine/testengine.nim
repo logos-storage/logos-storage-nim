@@ -199,6 +199,64 @@ asyncchecksuite "NetworkStore engine handlers":
     check engine.validateBlockDeliveryView(deliveryView(blocks[1].cid)).isOk
     check engine.validateBlockDeliveryView(deliveryView(manifestCid)).isErr
 
+  test "Should reject a block delivery whose Merkle proof does not verify against the tree root":
+    let
+      tree = StorageMerkleTree.init(blocks.mapIt(it.cid)).get()
+      address = BlockAddress(treeCid: tree.rootCid.get(), index: 1)
+      validProof = tree.getProof(1).get()
+
+    var otherBlocks: seq[Block] = @[]
+    let otherChunker =
+      RandomChunker.new(Rng.instance(), size = 1024'nb, chunkSize = 256'nb)
+    while true:
+      let chunk = await otherChunker.getBytes()
+      if chunk.len <= 0:
+        break
+      otherBlocks.add(Block.new(chunk).tryGet())
+
+    let
+      otherTree = StorageMerkleTree.init(otherBlocks.mapIt(it.cid)).get()
+      otherProof = otherTree.getProof(1).get()
+      otherBuf = SharedBlocksBuffer(data: otherBlocks[1].data[])
+      validBuf = SharedBlocksBuffer(data: blocks[1].data[])
+
+    check otherTree.rootCid.get() != tree.rootCid.get()
+    check otherProof.nleaves == validProof.nleaves
+    check otherProof.verify(
+      otherBlocks[1].cid.mhash.get(), tree.rootCid.get().mhash.get()
+    ).isErr
+
+    proc deliveryView(
+        blk: Block, buf: SharedBlocksBuffer, proof: StorageMerkleProof
+    ): BlockDeliveryView =
+      BlockDeliveryView(
+        cid: blk.cid,
+        address: address,
+        proof: some(proof),
+        sharedBuf: buf,
+        dataOffset: 0,
+        dataLen: buf.data.len,
+      )
+
+    check engine.validateBlockDeliveryView(
+      deliveryView(blocks[1], validBuf, validProof)
+    ).isOk
+    check engine.validateBlockDeliveryView(
+      deliveryView(otherBlocks[1], otherBuf, otherProof)
+    ).isErr
+    check engine.validateBlockDeliveryView(
+      deliveryView(otherBlocks[1], otherBuf, validProof)
+    ).isErr
+
+    var tamperedPath = validProof.path
+    tamperedPath[0][0] = tamperedPath[0][0] xor 0xFF'u8
+    let tamperedProof = StorageMerkleProof
+      .init(validProof.mcodec, validProof.index, validProof.nleaves, tamperedPath)
+      .get()
+    check engine.validateBlockDeliveryView(
+      deliveryView(blocks[1], validBuf, tamperedProof)
+    ).isErr
+
   test "Should handle want list":
     let
       tree = StorageMerkleTree.init(blocks.mapIt(it.cid)).tryGet

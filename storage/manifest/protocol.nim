@@ -202,8 +202,15 @@ proc fetchManifestWithTimeout(
 proc fetchManifest*(
     self: ManifestProtocol, cid: Cid, advertise: bool, transport: PeerTransport
 ): Future[?!Manifest] {.async: (raises: [CancelledError]).} =
-  if err =? cid.isManifest.errorOption:
-    return failure "CID has invalid content type for manifest {$cid}"
+  without isManifest =? cid.isManifest, err:
+    return failure(err)
+
+  if not isManifest:
+    return failure(
+      (ref InvalidManifestCidError)(
+        msg: "CID has invalid content type for manifest " & $cid
+      )
+    )
 
   trace "Fetching manifest", cid
 

@@ -153,6 +153,23 @@ suite "Test StorageMerkleTree":
       tree.mcodec == sha256
       tree == fromNodes
 
+  test "Should fail verify when proof does not match the root":
+    let
+      leaves = data.mapIt(MultiHash.digest($sha256, it).tryGet())
+      tree = StorageMerkleTree.init(leaves = leaves).tryGet()
+      proof = tree.getProof(4).tryGet()
+      root = tree.root.tryGet()
+      rootHash = MultiHash.init(sha256, root).tryGet()
+
+    check:
+      proof.verify(tree.leaves[4], root).isOk
+      proof.verify(tree.leaves[0], root).isErr
+      proof.verify(tree.leaves[4], tree.leaves[0]).isErr
+      proof.verify(leaves[4], rootHash).isOk
+      proof.verify(leaves[0], rootHash).isErr
+      proof.verify(leaves[4], leaves[0]).isErr
+      ByteProof(proof).verify(tree.leaves[0], root) == success(false)
+
 let
   digestSize = sha256.digestSize.get
   zero: seq[byte] = newSeq[byte](digestSize)

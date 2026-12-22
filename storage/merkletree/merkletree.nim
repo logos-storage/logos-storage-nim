@@ -54,7 +54,16 @@ func getProof*(self: StorageMerkleTree, index: int): ?!StorageMerkleProof =
 
   success proof
 
-func verify*(self: StorageMerkleProof, leaf: MultiHash, root: MultiHash): ?!bool =
+func verify*(self: StorageMerkleProof, leaf: ByteHash, root: ByteHash): ?!void =
+  ## Verify hash bytes
+  ##
+
+  if not ?merkletree.verify(ByteProof(self), leaf, root):
+    return failure "Proof verification failed"
+
+  success()
+
+func verify*(self: StorageMerkleProof, leaf: MultiHash, root: MultiHash): ?!void =
   ## Verify hash
   ##
 
@@ -220,7 +229,7 @@ proc fromNodes*(
     index = Rng.instance.rand(nleaves - 1)
     proof = ?self.getProof(index)
 
-  if not ?proof.verify(self.leaves[index], ?self.root): # sanity check
+  if proof.verify(self.leaves[index], ?self.root).isErr: # sanity check
     return failure "Unable to verify tree built from nodes"
 
   success self
