@@ -136,7 +136,7 @@ asyncchecksuite "NetworkStore engine handlers":
   test "Cancellation during a range presence lookup stops scanning":
     await checkPresenceCancellation(peerStore, peerId, 2)
 
-  test "Direct and Mix discovery share one cooldown in either order":
+  test "Each download has its own discovery cooldown, Direct or Mix":
     for firstTransport in [DownloadTransport.Direct, DownloadTransport.Mix]:
       let
         secondTransport =
@@ -161,18 +161,20 @@ asyncchecksuite "NetworkStore engine handlers":
         firstCid = firstDownload.manifestCid
         secondCid = secondDownload.manifestCid
 
-      # Expire the cooldown explicitly; no wall-clock sleep is needed.
-      engine.lastDiscRequest = Moment.now() - 4.seconds
+      # A search of its own a moment ago holds a download back.
+      firstDownload.lastDiscRequest = Moment.now()
       engine.searchForNewPeers(firstDownload)
-      let requestedAt = engine.lastDiscRequest
-      engine.searchForNewPeers(secondDownload)
+      check discovery.discoveryQueue.len == 0
+
+      # Expire the cooldown explicitly; no wall-clock sleep is needed.
+      firstDownload.lastDiscRequest = Moment.now() - 4.seconds
+      engine.searchForNewPeers(firstDownload)
       check discovery.discoveryQueue.len == 1
-      check engine.lastDiscRequest == requestedAt
       let firstRequest = discovery.discoveryQueue.getNoWait()
       check firstRequest.cid == firstCid
       check firstRequest.transport == firstTransport
 
-      engine.lastDiscRequest = Moment.now() - 4.seconds
+      # The search of another download does not.
       engine.searchForNewPeers(secondDownload)
       check discovery.discoveryQueue.len == 1
       let secondRequest = discovery.discoveryQueue.getNoWait()
