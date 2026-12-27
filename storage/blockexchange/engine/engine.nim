@@ -844,7 +844,8 @@ proc downloadWorker(
       self.trackedFutures.track(timeoutFut)
       download.setBatchTimeoutFuture(start, timeoutFut)
 
-      await sleepAsync(10.milliseconds)
+      # let other work run; the pipeline depth already bounds the requests in flight
+      await sleepAsync(0.milliseconds)
   except CancelledError:
     trace "Batch download loop cancelled"
   except CatchableError as exc:
