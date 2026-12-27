@@ -23,6 +23,10 @@ const
   GainThresholdPct* = 8
   LossThresholdPct* = 20
   MaxProbeBackoffShift* = 4
+  RampUpDepth* = 16
+    # every response adds a request up to this depth, unless they already queue
+  RampUpQueueingRtt* = 500.milliseconds
+  RampUpPause* = 100.milliseconds # without requests, after which it starts again
 
 type
   ProbeMode* = enum
@@ -46,6 +50,8 @@ type
     batchesSinceProbe: int
     batchesInProbeWindow: int
     consecutiveReverts: int
+    rampUpEnded: bool
+    minRttMicros: uint64
 
 proc new*(T: type PeerPerfStats): PeerPerfStats =
   PeerPerfStats(
@@ -98,17 +104,43 @@ proc avgRttMicros*(self: PeerPerfStats): Option[uint64] =
 proc throughputBps*(self: var PeerPerfStats): Option[uint64] =
   self.avgThroughputBps(Moment.now())
 
+proc rampUp(self: var PeerPerfStats, rttMicros: uint64, now: Moment) =
+  ## Doubles the depth in each round trip at first and after a pause, so that a transfer
+  ## does not stay limited by the round trip. Ends when more requests would only wait in
+  ## a queue.
+  if self.rampUpEnded:
+    return
+
+  if self.minRttMicros == 0 or rttMicros < self.minRttMicros:
+    self.minRttMicros = rttMicros
+
+  if self.currentDepth >= RampUpDepth or (
+    rttMicros > RampUpQueueingRtt.microseconds.uint64 and
+    rttMicros > 2 * self.minRttMicros
+  ):
+    self.rampUpEnded = true
+  else:
+    self.currentDepth += 1
+  self.lastDepthChangeTime = now
+
 proc recordRequest*(self: var PeerPerfStats, rttMicros: uint64, bytes: uint64) =
   if self.rttSamples.len >= RttSampleCount:
     discard self.rttSamples.popFirst()
   self.rttSamples.addLast(rttMicros)
 
   let now = Moment.now()
+  self.trimThroughputWindow(now)
+  if self.throughputSamples.len == 0 or
+      self.throughputSamples[^1].time + RampUpPause <
+      now - microseconds(rttMicros.int64):
+    # nothing was in flight for a while
+    self.rampUpEnded = false
+
   self.totalBytesDelivered += bytes
   self.throughputSamples.addLast(
     ThroughputSample(time: now, cumBytes: self.totalBytesDelivered)
   )
-  self.trimThroughputWindow(now)
+  self.rampUp(rttMicros, now)
 
   self.batchesSinceProbe += 1
   if self.probeMode == Probing:
@@ -208,6 +240,8 @@ proc reset*(self: var PeerPerfStats) =
   self.throughputSamples.clear()
   self.totalBytesDelivered = 0
   self.currentDepth = DefaultRequestsPerPeer
+  self.rampUpEnded = false
+  self.minRttMicros = 0
   self.lastDepthChangeTime = Moment.now()
   self.probeMode = Stable
   self.probeBaselineBps = 0

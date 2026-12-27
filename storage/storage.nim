@@ -58,7 +58,11 @@ logScope:
   topics = "storage node"
 
 # A kad dial abandoned before stop can hold switch.stop for the whole dialer timeout.
-const SwitchStopTimeout = 5.seconds
+const
+  SwitchStopTimeout = 5.seconds
+  YamuxWindowBytes = 4.MiBs.int
+    # What a peer may send on a stream before it hears back. The 256 KiB that yamux starts
+    # with limit a download to little more than one batch in each round trip.
 
 type
   StorageServer* = ref object
@@ -456,7 +460,7 @@ proc new*(
     .withIdentifyPusher(false)
     .withRng(random.Rng.instance().libp2pRng)
     .withNoise()
-    .withYamux()
+    .withYamux(windowSize = YamuxWindowBytes)
     .withMaxConnections(config.maxPeers)
     .withAgentVersion(config.agentString)
     .withSignedPeerRecord(true)

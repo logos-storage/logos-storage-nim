@@ -1,5 +1,6 @@
 import std/options
 
+import pkg/chronos
 import pkg/unittest2
 import pkg/libp2p
 
@@ -144,6 +145,33 @@ suite "PeerPerfStats":
       stats.recordRequest(i.uint64 * 100, 1024)
 
     check stats.sampleCount() == RttSampleCount
+
+  test "Should add a request per response at first":
+    var stats = PeerPerfStats.new()
+    for i in 1 .. RampUpDepth * 2:
+      stats.recordRequest(20_000, TestBatchBytes)
+      check stats.optimalPipelineDepth(TestBatchBytes) ==
+        min(DefaultRequestsPerPeer + i, RampUpDepth)
+
+  test "Should add requests again after a pause":
+    var stats = PeerPerfStats.new()
+    for i in 1 .. RampUpDepth:
+      stats.recordRequest(20_000, TestBatchBytes)
+    check stats.optimalPipelineDepth(TestBatchBytes) == RampUpDepth
+
+    waitFor sleepAsync(ThroughputWindow + 100.milliseconds)
+    check stats.optimalPipelineDepth(TestBatchBytes) == DefaultRequestsPerPeer
+    for i in 1 .. RampUpDepth:
+      stats.recordRequest(20_000, TestBatchBytes)
+    check stats.optimalPipelineDepth(TestBatchBytes) == RampUpDepth
+
+  test "Should not add requests that only wait in a queue":
+    var stats = PeerPerfStats.new()
+    # a link that needs 3 seconds for a batch
+    for i in 1 .. RampUpDepth:
+      let depth = stats.optimalPipelineDepth(TestBatchBytes)
+      stats.recordRequest(3_000_000'u64 * depth.uint64, TestBatchBytes)
+    check stats.optimalPipelineDepth(TestBatchBytes) <= 6
 
   test "Should reset stats":
     var stats = PeerPerfStats.new()
