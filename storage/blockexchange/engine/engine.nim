@@ -49,14 +49,14 @@ declareCounter(
   storage_block_exchange_blocks_received, "storage blockexchange blocks received"
 )
 declareCounter(
-  storage_block_exchange_discovery_requests_total,
+  storage_block_exchange_discovery_requests,
   "Total number of peer discovery requests sent",
 )
 declareCounter(
-  storage_block_exchange_peer_timeouts_total, "Total number of peer activity timeouts"
+  storage_block_exchange_peer_timeouts, "Total number of peer activity timeouts"
 )
 declareCounter(
-  storage_block_exchange_requests_failed_total,
+  storage_block_exchange_requests_failed,
   "Total number of block requests that failed after exhausting retries",
 )
 
@@ -171,7 +171,7 @@ proc searchForNewPeers(self: BlockExcEngine, download: ActiveDownload) =
     if self.lastDiscRequest + DiscoveryRateLimit >= Moment.now():
       return
     trace "Searching for new peers for", cid = cid
-    storage_block_exchange_discovery_requests_total.inc()
+    storage_block_exchange_discovery_requests.inc()
     self.lastDiscRequest = Moment.now()
 
   proc joinSwarm(
@@ -818,7 +818,7 @@ proc downloadWorker(
         dl.pendingBatches.withValue(start, pending):
           if pending[].peerId == peer.id:
             trace "Batch timed out", peer = peer.id, start = start, count = count
-            storage_block_exchange_peer_timeouts_total.inc()
+            storage_block_exchange_peer_timeouts.inc()
 
             let swarm = dl.ctx.swarm
             if swarm.recordPeerTimeout(peer.id):

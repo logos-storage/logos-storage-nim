@@ -719,7 +719,7 @@ last submission through this helper, regardless of CID or transport:
 proc searchForNewPeers(self: BlockExcEngine, cid: Cid, transport: DownloadTransport) =
   if self.lastDiscRequest + DiscoveryRateLimit < Moment.now():
     trace "Searching for new peers for", cid = cid
-    storage_block_exchange_discovery_requests_total.inc()
+    storage_block_exchange_discovery_requests.inc()
     self.lastDiscRequest = Moment.now()
     self.discovery.queueFindBlocksReq(@[cid], transport)
 ```
