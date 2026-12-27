@@ -67,6 +67,7 @@ type
     rangeAvailable: AsyncEvent
     maxBlockRetries*: int
     retryInterval*: Duration
+    lastDiscRequest*: Moment # last search for providers of this download
     cancelled*: bool
     isBackground*: bool
     fetchLocal*: bool

@@ -61,7 +61,7 @@ declareCounter(
 )
 
 const
-  # Don't do more than one discovery request per `DiscoveryRateLimit` seconds.
+  # A download searches for providers at most once per `DiscoveryRateLimit`.
   DiscoveryRateLimit = 3.seconds
 
 type
@@ -74,7 +74,6 @@ type
     downloadManager*: DownloadManager
     discovery*: DiscoveryEngine
     advertiser*: Advertiser
-    lastDiscRequest: Moment
     selectionPolicy*: SelectionPolicy # Block selection policy for block scheduling
     activeDownloads*: HashSet[uint64] # Track running download workers by download ID
 
@@ -168,11 +167,11 @@ proc searchForNewPeers(self: BlockExcEngine, download: ActiveDownload) =
     cid = download.manifestCid
     transport = download.ctx.transport
   if not self.discovery.lookupPending(download):
-    if self.lastDiscRequest + DiscoveryRateLimit >= Moment.now():
+    if download.lastDiscRequest + DiscoveryRateLimit >= Moment.now():
       return
     trace "Searching for new peers for", cid = cid
     storage_block_exchange_discovery_requests_total.inc()
-    self.lastDiscRequest = Moment.now()
+    download.lastDiscRequest = Moment.now()
 
   proc joinSwarm(
       providers: seq[PeerRecord]
