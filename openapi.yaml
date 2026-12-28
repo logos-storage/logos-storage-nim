@@ -719,7 +719,7 @@ paths:
   "/nat/recheck":
     post:
       summary: "Start a reachability test"
-      description: "The call returns at once. Read the result in `nat.reachability` of `/debug/info`."
+      description: "It returns immediately. The result is in `nat.reachability` of `/debug/info`."
       operationId: recheckReachability
       tags: [Node]
       responses:

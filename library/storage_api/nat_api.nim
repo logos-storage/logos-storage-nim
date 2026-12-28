@@ -15,7 +15,7 @@ logScope:
 proc storage_recheck_reachability(
     self: Storage
 ): Future[Result[string, string]] {.ffi.} =
-  ## Starts a reachability test and returns at once. storage_debug has the result.
+  ## Starts a reachability test and returns immediately. storage_debug has the result.
   if self.autonatService.isNone:
     return err("Failed to recheck the reachability: the node has no AutoNAT client")
 

@@ -37,12 +37,11 @@ asyncchecksuite "Libstorage - reachability recheck":
     let bootstrap = newStandardSwitch().peerInfo
     bootstrap.addrs = @[MultiAddress.init("/ip4/127.0.0.1/tcp/40600").tryGet()]
 
-    let conf =
-      %*{
-        "data-dir": dataDir / "repo",
-        "nat": "auto",
-        "bootstrap-node": [bootstrap.toSpr().tryGet()],
-      }
+    let conf = %*{
+      "data-dir": dataDir / "repo",
+      "nat": "auto",
+      "bootstrap-node": [bootstrap.toSpr().tryGet()],
+    }
 
     node = (await createStorage($conf)).tryGet()
 

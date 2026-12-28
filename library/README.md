@@ -126,7 +126,7 @@ storage_ctx_destroy(ctx);
 
 `chunkSize` defaults to the block size (`1024 * 64` bytes) when it is 0. `local` restricts a download to the local store. `isPrivate` downloads over the Mix transport, and it must match the setting of an open session for the same `cid`. When `advertise` is `false`, the node does not announce the dataset to the DHT and does not serve it to peers. When no session is open for the `cid`, `download_stream` opens its own session as a direct, advertised download from the network.
 
-`recheck_reachability` starts a test of the node's public addresses and returns at once. For example, call it after the user opens a port. If the node rechecks the reachability manually while an AutoNAT check is already running, the node will not start a new check. Call it again if the check in progress returns `NotReachable`. Read the result in `nat.reachability` of `storage_ctx_debug`. The call fails when the node has no AutoNAT client, for example with `nat` set to `extip:<IP>`.
+`recheck_reachability` starts a test of the node's public addresses, for example after the user opens a port. It returns immediately, without the result. The result is in `nat.reachability` of `storage_ctx_debug`. If an AutoNAT check is already running, the node will not start a new one. Try again if the check in progress returns `NotReachable`. It fails when the node has no AutoNAT client, for example with `nat` set to `extip:<IP>`.
 
 ### Synchronous entry points
 
