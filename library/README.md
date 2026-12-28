@@ -95,6 +95,7 @@ storage_ctx_destroy(ctx);
 | `storage_ctx_peer_id` | | the libp2p peer identity |
 | `storage_ctx_debug` | | node information as JSON |
 | `storage_ctx_peer_debug` | `peerId` | a peer record as JSON, with `storage_enable_api_debug_peers` |
+| `storage_ctx_recheck_reachability` | | empty |
 | `storage_ctx_get_metrics` | | the metrics registry as JSON |
 | `storage_ctx_log_level` | `logLevel` | empty |
 | `storage_ctx_connect` | `peerId`, `peerAddresses` | empty |
@@ -124,6 +125,8 @@ storage_ctx_destroy(ctx);
 | `storage_ctx_name_resolve_key` | `peerId`, `label` | the CID, empty when the DHT doesn't have a name record |
 
 `chunkSize` defaults to the block size (`1024 * 64` bytes) when it is 0. `local` restricts a download to the local store. `isPrivate` downloads over the Mix transport, and it must match the setting of an open session for the same `cid`. When `advertise` is `false`, the node does not announce the dataset to the DHT and does not serve it to peers. When no session is open for the `cid`, `download_stream` opens its own session as a direct, advertised download from the network.
+
+`recheck_reachability` starts a test of the node's public addresses, for example after the user opens a port. It returns immediately, without the result. The result is in `nat.reachability` of `storage_ctx_debug`. If an AutoNAT check is already running, the node will not start a new one. Try again if the check in progress returns `NotReachable`. It fails when the node has no AutoNAT client, for example with `nat` set to `extip:<IP>`.
 
 ### Synchronous entry points
 

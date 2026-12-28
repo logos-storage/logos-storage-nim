@@ -82,5 +82,6 @@ services:
       - *bootstrap_ip
       - -%-
       - with_args
+      - --nat-schedule-interval=60s
       - --nat-port-mapping-discover-timeout=5000
       - --nat-port-mapping-timeout=5000

@@ -54,6 +54,13 @@ multinodesuite "Rest API validation":
       response.status == 400
       (await response.body) == "Incorrect Cid"
 
+  test "reachability recheck returns error 400 without an AutoNAT client", config:
+    let response = await client.recheckReachability()
+
+    check:
+      response.status == 400
+      (await response.body) == "The node has no AutoNAT client"
+
   test "manifest endpoints return error 400 when the cid is not a manifest", config:
     let
       contents = repeat('a', DefaultBlockSize.int)

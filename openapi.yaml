@@ -716,6 +716,18 @@ paths:
               schema:
                 $ref: "#/components/schemas/DebugInfo"
 
+  "/nat/recheck":
+    post:
+      summary: "Start a reachability test"
+      description: "It returns immediately. The result is in `nat.reachability` of `/debug/info`."
+      operationId: recheckReachability
+      tags: [Node]
+      responses:
+        "200":
+          description: The test is requested
+        "400":
+          description: The node has no AutoNAT client
+
   "/names":
     get:
       summary: "Return the names the node publishes."

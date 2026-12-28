@@ -146,6 +146,19 @@ proc stop*(m: NatPortMapper) =
   m.stopped = true
   m.close()
 
+proc recheckReachability*(switch: Switch) =
+  ## Check manually the reachability of a node using the AddressManager.
+  let manager = switch.addressManager
+  for listenAddr in switch.peerInfo.listenAddrs:
+    # The public address is the IP seen by the other peers with our listen port.
+    # When it is not reachable, libp2p removes it for 12 runs, so we add it back
+    # to test it now.
+    let publicAddr = manager.externalAddrFor(listenAddr)
+    if publicAddr != listenAddr:
+      manager.add(publicAddr, AddrSource.Identify)
+
+  manager.triggerVerification()
+
 method handleNatStatus*(
     m: NatPortMapper,
     networkReachability: NetworkReachability,
@@ -178,6 +191,7 @@ method handleNatStatus*(
         # The announce happens once AutoNAT confirms Reachable.
         let (tcpPort, protocol) = maybePorts.get()
         info "Port mapping created successfully", tcpPort, protocol
+        recheckReachability(switch)
       else:
         m.close()
 
