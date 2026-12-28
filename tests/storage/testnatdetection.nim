@@ -20,6 +20,7 @@ import pkg/libp2p/address_manager
 import ./helpers
 import ./natsimulation
 import ../asynctest
+import ../../storage/utils/mixidentity
 import ../../storage/utils/natutils
 import ../../storage/nat
 import ../../storage/discovery
@@ -52,10 +53,11 @@ method mapNatPorts*(
   )
   some((mockMappedTcpPort, MappingProtocol.PCP))
 
-# Captures the candidate addresses the service sends and answers Reachable, so
-# the service flips to reachable and runs its address mapper — without dialing.
+# Captures the candidate addresses the service sends and answers Reachable by
+# default, so the service flips to reachable and runs its address mapper — without dialing.
 type MockAutonatV2Client = ref object of AutonatV2Client
   reqAddrs: seq[MultiAddress]
+  reachability: NetworkReachability = Reachable
 
 method sendDialRequest*(
     self: MockAutonatV2Client, pid: PeerId, testAddrs: seq[MultiAddress]
@@ -63,7 +65,7 @@ method sendDialRequest*(
     async: (raises: [AutonatV2Error, CancelledError, DialFailedError, LPStreamError])
 .} =
   self.reqAddrs.add(testAddrs)
-  AutonatV2Response(reachability: Reachable)
+  AutonatV2Response(reachability: self.reachability)
 
 proc serverSwitch(): Switch =
   SwitchBuilder
@@ -244,3 +246,48 @@ asyncchecksuite "NAT detection - dial request candidates":
 
     # Phase 2: the address mapper promotes it into peerInfo.
     check eventually(dialable in sw.peerInfo.addrs)
+
+  test "a manual recheck finds the node reachable after the node was detected not reachable":
+    let mockClient = MockAutonatV2Client(reachability: NotReachable)
+    let autonatService = AutonatV2Service.new(
+      Rng.instance().libp2pRng,
+      mockClient,
+      # Long enough that only the new peer and the recheck start a verification.
+      AutonatV2ServiceConfig.new(
+        scheduleInterval = Opt.some(1.hours), enableDialableCandidates = true
+      ),
+    )
+
+    # Apply our policy to filter private addresses.
+    sw.peerInfo.addressPolicy = dialableMixAddressPolicy
+
+    await autonatService.start(sw)
+
+    defer:
+      await noCancel autonatService.stop(sw)
+
+    # The node is seen by other peers with ip:port 8.8.8.8:4001.
+    let observed = MultiAddress.init("/ip4/8.8.8.8/tcp/4001").expect("valid")
+    for _ in 0 ..< 3:
+      let observer = PeerId.random(Rng.instance().libp2pRng).expect("valid")
+      discard sw.addressManager.addObservation(observer, observed)
+
+    let autonatServer = newStandardSwitch()
+    autonatServer.mount(autonatv2Server.AutonatV2.new(autonatServer))
+    await autonatServer.start()
+
+    defer:
+      await noCancel autonatServer.stop()
+
+    # Connect the node to the AutoNAT server to trigger the first verification.
+    # The AutoNAT client subscribes to the Identified event to detect new peers
+    # and trigger the detection when the status is Unknown.
+    await sw.connect(autonatServer.peerInfo.peerId, autonatServer.peerInfo.addrs)
+
+    check eventually(autonatService.networkReachability == NotReachable)
+
+    mockClient.reachability = Reachable
+
+    recheckReachability(sw)
+
+    check eventually(autonatService.networkReachability == Reachable)

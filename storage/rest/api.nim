@@ -708,6 +708,20 @@ proc initDebugApi(
       trace "Excepting processing request", exc = exc.msg
       return RestApiResponse.error(Http500, headers = headers)
 
+  router.api(MethodPost, "/api/storage/v1/nat/recheck") do() -> RestApiResponse:
+    ## Trigger a manual reachability check.
+    ##
+    var headers = buildCorsHeaders("POST", allowedOrigin)
+
+    if autonat.isNone:
+      return RestApiResponse.error(
+        Http400, "The node has no AutoNAT client", headers = headers
+      )
+
+    recheckReachability(node.switch)
+
+    return RestApiResponse.response("", headers = headers)
+
   router.api(MethodPost, "/api/storage/v1/debug/chronicles/loglevel") do(
     level: Option[string]
   ) -> RestApiResponse:

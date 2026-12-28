@@ -96,6 +96,13 @@ proc setLogLevel*(
     response = await client.post(url, headers = headers, body = "")
   assert response.status == 200
 
+proc recheckReachability*(
+    client: StorageClient
+): Future[HttpClientResponseRef] {.
+    async: (raw: true, raises: [CancelledError, HttpError])
+.} =
+  return client.post(client.baseurl & "/nat/recheck")
+
 proc uploadRaw*(
     client: StorageClient,
     contents: string,
