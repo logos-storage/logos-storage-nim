@@ -112,7 +112,7 @@ when (NimMajor, NimMinor, NimPatch) >= (1, 6, 11):
     "BareExcept:off"
 when (NimMajor, NimMinor) >= (2, 0):
   --mm:
-    refc
+    orc
 
 # Nim >= 2.2.12 rejects the merkletree compress closure.
 when (NimMajor, NimMinor, NimPatch) >= (2, 2, 12):

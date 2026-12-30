@@ -132,7 +132,7 @@ Nim reads only the `config.nims` of the project it compiles, not the one of Logo
 
 ```nim
 --threads:on
---mm:refc
+--mm:orc
 switch("define", "libp2p_multicodec_exts:storage/multicodec_exts.nim")
 switch("define", "libp2p_multihash_exts:storage/multihash_exts.nim")
 switch("define", "libp2p_contentids_exts:storage/contentids_exts.nim")
