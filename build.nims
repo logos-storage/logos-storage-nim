@@ -48,7 +48,7 @@ proc buildLibrary(name: string, srcDir = "./", params = "", `type` = "dynamic") 
     mkDir "build"
 
   let common =
-    " --threads:on --opt:size --noMain --mm:refc --header --d:metrics " &
+    " --threads:on --opt:size --noMain --mm:orc --header --d:metrics " &
     "--nimMainPrefix:libstorage -d:noSignalHandler " &
     "-d:chronicles_runtime_filtering -d:chronicles_log_level=TRACE " & cBindingsFlags &
     params & " " & srcDir & name & ".nim"

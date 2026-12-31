@@ -10,6 +10,7 @@ on:
 env:
   cache_nonce: 0 # Allows for easily busting actions/cache caches
   nim_version: 2.4.4
+  nim_mms: "orc refc"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref || github.run_id }}
@@ -58,6 +59,11 @@ jobs:
   # the build process works without lock file.
   without-lock:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        mm: ["orc", "refc"]
+    name: without-lock (${{ matrix.mm }})
     steps:
       - name: Checkout sources
         uses: actions/checkout@v6
@@ -73,6 +79,7 @@ jobs:
         with:
           os: linux
           nim_version: ${{ env.nim_version }}
+          mm: ${{ matrix.mm }}
           nimbledeps_cache: false
 
       - name: Build storage
