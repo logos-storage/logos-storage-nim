@@ -121,7 +121,7 @@
     "intops": {
       "version": "1.0.8",
       "vcsRevision": "ade5d78d60124d1fd50d2109c5eb9416ed147231",
-      "url": "https://github.com/iftech/nim-intops",
+      "url": "https://github.com/vacp2p/nim-intops",
       "downloadMethod": "git",
       "dependencies": [
         "nim",
@@ -343,19 +343,20 @@
       }
     },
     "chronicles": {
-      "version": "0.12.4",
-      "vcsRevision": "45c823b8af409f82fa35fd5e1f6a7c9a06fe3137",
+      "version": "0.12.5",
+      "vcsRevision": "1e09efbe78b5f98104277a69d64e03bf58b32b60",
       "url": "https://github.com/status-im/nim-chronicles",
       "downloadMethod": "git",
       "dependencies": [
         "nim",
         "faststreams",
         "serialization",
+        "stew",
         "json_serialization",
         "testutils"
       ],
       "checksums": {
-        "sha1": "fcc95d4ff52d5e4288a6549331c25a299d56f5c0"
+        "sha1": "c487c68290204f84a6493b150a5727d82e9c327a"
       }
     },
     "lsquic": {
@@ -601,18 +602,18 @@
       }
     },
     "questionable": {
-      "version": "0.10.15",
-      "vcsRevision": "82d90b67bcfb7f2e918b61dace2ff1a4ced60935",
+      "version": "0.11.0",
+      "vcsRevision": "5fd43a5c411f69ffc6d984e16b9fc45d5636db2d",
       "url": "https://github.com/codex-storage/questionable",
       "downloadMethod": "git",
       "dependencies": [],
       "checksums": {
-        "sha1": "3238ff637c7b44d2fa8fcb839a8ded968e389de3"
+        "sha1": "a4a7f5b7a2560269ed5fc1088c3dd39124e03097"
       }
     },
     "datastore": {
-      "version": "0.2.5",
-      "vcsRevision": "7254c022ca3d5ef7672809cfc067a743daee5e95",
+      "version": "0.2.6",
+      "vcsRevision": "41eb38015f5d9d55212bd01ab0c957ffb9361368",
       "url": "https://github.com/logos-storage/nim-datastore",
       "downloadMethod": "git",
       "dependencies": [
@@ -626,12 +627,12 @@
         "unittest2"
       ],
       "checksums": {
-        "sha1": "b572e6c6dfdab045f5a347a9c6cddf54093b456c"
+        "sha1": "f9a5fa9bde317e733c279860875e436827d82fce"
       }
     },
     "serde": {
-      "version": "1.2.3",
-      "vcsRevision": "afa6692fedada8a245270aec52bf63bb997cbf4e",
+      "version": "1.2.4",
+      "vcsRevision": "393316c36a2b5088337f4271afd3d2b035b53aae",
       "url": "https://github.com/logos-storage/nim-serde",
       "downloadMethod": "git",
       "dependencies": [
@@ -641,12 +642,12 @@
         "asynctest"
       ],
       "checksums": {
-        "sha1": "d99e48288bf37400bfbe1851fab36a4cf6f30a5f"
+        "sha1": "6a7cafde72479f2c95d923a2d3801d4811755d4b"
       }
     },
     "merkletree": {
-      "version": "1.0.2",
-      "vcsRevision": "8f2ff2915193fa5d2d05fffac66dd23cbe38fb0e",
+      "version": "1.0.3",
+      "vcsRevision": "f671b2c2d8d9482ee41c75db303264b9ba78d19e",
       "url": "https://github.com/logos-storage/nim-merkletree",
       "downloadMethod": "git",
       "dependencies": [
@@ -659,7 +660,7 @@
         "nimcrypto"
       ],
       "checksums": {
-        "sha1": "f568131c6deee87aa4476d36c9d17163fd668c03"
+        "sha1": "995e8d8fc31148ff488931b0544c3a2d9e889b26"
       }
     }
   },
