@@ -33,12 +33,12 @@ method put*(
   return await self.datastore.put(key, data)
 
 method delete*(
-    self: FailingDatastore, key: Key
+    self: FailingDatastore, key: Key, sync = false
 ): Future[Result[void, ref CatchableError]] {.async: (raises: [CancelledError]).} =
   if self.failDelete:
     return failure("delete fails")
 
-  return await self.datastore.delete(key)
+  return await self.datastore.delete(key, sync)
 
 method query*(
     self: FailingDatastore, query: Query
