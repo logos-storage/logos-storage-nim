@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
 
 env:
-  nim_version: 2.2.14
+  nim_version: 2.4.4
 
 concurrency:
   group: ${{ github.workflow }}

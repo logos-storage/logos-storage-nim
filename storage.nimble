@@ -12,7 +12,7 @@ installFiles =
 when (NimbleMajor, NimbleMinor) < (0, 26):
   {.error: "storage needs Nimble >= 0.26 (shipped with Nim >= 2.2.14)".}
 
-requires "nim >= 2.2.14 & < 2.3.0"
+requires "nim >= 2.4.4 & < 2.5.0"
 requires "asynctest >= 0.5.4 & < 0.6.0"
 requires "cbor_serialization >= 0.3.0 & < 0.4.0"
 requires "chronicles >= 0.12.3 & < 0.13.0"
