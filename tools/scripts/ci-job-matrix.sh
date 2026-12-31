@@ -22,6 +22,7 @@ job () {
     \"tests\": \"${job_tests}\", \
     \"includes\": \"${job_includes}\", \
     \"nim_version\": \"${nim_version}\", \
+    \"mm\": \"${job_mm}\", \
     \"shell\": \"${job_shell}\", \
     \"job_number\": \"${jobs_generated}\" \
   }"
@@ -140,9 +141,11 @@ all_tests () {
 os_jobs () {
   local operating_systems=$@
   echo "["
-  for os in $operating_systems; do
-    $os
-    all_tests
+  for job_mm in ${nim_mms:-orc refc}; do
+    for os in $operating_systems; do
+      $os
+      all_tests
+    done
   done
   echo "]"
 }

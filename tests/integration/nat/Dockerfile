@@ -42,6 +42,8 @@ RUN nimble setup -l
 COPY storage/ storage/
 COPY storage.nim ./
 
+ARG NIM_MM=""
+
 RUN --mount=type=cache,target=/root/.ccache \
     export PATH="/usr/lib/ccache:$PATH" && \
-    nim storage -d:disable_libbacktrace build.nims
+    nim storage -d:disable_libbacktrace ${NIM_MM:+--mm:${NIM_MM}} build.nims

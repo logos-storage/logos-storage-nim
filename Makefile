@@ -115,11 +115,13 @@ testIntegration: | build
 
 DOCKER := $(or $(shell which podman 2>/dev/null), $(shell which docker 2>/dev/null))
 
+NIM_MM := $(patsubst --mm:%,%,$(filter --mm:%,$(NIMFLAGS)))
+
 # NAT real-topology scenarios (podman-compose), all sharing one image built here.
 # Runs every scenario; limit it with STORAGE_INTEGRATION_TEST_INCLUDES (test file
 # paths), as testIntegration does.
 buildNatImage:
-	$(DOCKER) build -t localhost/storage-nat -f tests/integration/nat/Dockerfile .
+	$(DOCKER) build --build-arg NIM_MM="$(NIM_MM)" -t localhost/storage-nat -f tests/integration/nat/Dockerfile .
 
 testNatIntegration: | buildNatImage
 	nim testNatIntegration $(NIM_PARAMS) build.nims
