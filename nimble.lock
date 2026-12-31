@@ -12,13 +12,13 @@
       }
     },
     "nim": {
-      "version": "2.2.14",
-      "vcsRevision": "44b94bcab08cc3c61c942f91d8a7d2cd3ac222b6",
+      "version": "2.4.4",
+      "vcsRevision": "7d053ad841b707bdfba14c3265f82f113228c94d",
       "url": "https://github.com/nim-lang/Nim.git",
       "downloadMethod": "git",
       "dependencies": [],
       "checksums": {
-        "sha1": "860024ec432566ac25df3895b516690b3954fde6"
+        "sha1": "12ce9a766e6e7743b5eabb36c269f46eb3e252d4"
       }
     },
     "libbacktrace": {

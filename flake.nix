@@ -30,18 +30,18 @@
       forAllSystems = f: nixpkgs.lib.genAttrs allSystems f;
       forNativeSystems = f: nixpkgs.lib.genAttrs stableSystems f;
 
-      # nixpkgs 25.11 and 26.05 ship Nim 2.2.4, the project needs 2.2.14.
+      # nixpkgs 25.11 and 26.05 ship Nim 2.2.4, the project needs 2.4.4.
       # We prefer override the Nim version and keep the release branches
       # rather than pinning to a specific commit on unstable branch and have
       # the Nim version up to date.
       nimOverlay = final: prev: {
         nim-unwrapped-2_2 = prev.nim-unwrapped-2_2.overrideAttrs (old: rec {
-          version = "2.2.14";
+          version = "2.4.4";
           src = prev.fetchurl {
             url = "https://nim-lang.org/download/nim-${version}.tar.xz";
-            hash = "sha256-iSc/g/I3lGX0lMgnHv46Y82eeJITCLhHP0/+1TjbtTY=";
+            hash = "sha256-y8pqHkQMK3a9eboN5JMMcJVDFgn5FsmYNaluudZ0GPA=";
           };
-          # These patches no longer apply to 2.2.14. openssl.patch only changes
+          # These patches no longer apply to 2.4.4. openssl.patch only changes
           # how std/openssl loads libssl, which nothing in this project imports.
           patches = builtins.filter
             (p: !(builtins.elem (baseNameOf (toString p))

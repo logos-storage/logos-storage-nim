@@ -16,7 +16,7 @@
 
 ## Build and Run
 
-The build needs Nim 2.2.14 or later, which ships Nimble 0.26.
+The build needs Nim 2.4.4 or later.
 
 To build the project, clone it and run:
 
@@ -144,7 +144,6 @@ switch("define", "nimOldCaseObjects")
 switch("define", "withoutPCRE")
 switch("define", "use_asm_syntax_intel=false")
 switch("define", "ctt_asm=true")
-switch("legacy", "procParamTypeBackendAliases")
 ```
 
 Then import the modules you need, for example `import pkg/storage/storage`.

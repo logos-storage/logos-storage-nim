@@ -22,9 +22,9 @@ ENV BASH_ENV="/etc/bash_env"
 
 # Nim >= 2.2.14 ships the Nimble version that storage.nimble needs.
 # Changing NIM_VERSION means changing the two sha256 too.
-ARG NIM_VERSION=2.2.14
-ARG NIM_SHA256_X64=c1cbd106f9ff0c856e38abebd0ac9503c23aa3393174fcfc3307ee3b2bfe909a
-ARG NIM_SHA256_ARM64=74c03927d88f935a9acf18576d599eceb3d6f6bd1f7a4d267675c4b6007b901f
+ARG NIM_VERSION=2.4.4
+ARG NIM_SHA256_X64=8b6b8f7c633d2dd90051dbf22ab3b7cbac24a59d33dcf9a6426dceac2ac4ecd2
+ARG NIM_SHA256_ARM64=b951de829180147c75f53cc253b0e10129a538d986de26d11096412612df879b
 RUN case "$(uname -m)" in \
       x86_64) nim_arch=x64; nim_sha256=${NIM_SHA256_X64} ;; \
       aarch64) nim_arch=arm64; nim_sha256=${NIM_SHA256_ARM64} ;; \

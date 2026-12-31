@@ -5,8 +5,8 @@
 FROM ubuntu:24.04
 
 # Changing NIM_VERSION means changing NIM_SHA256 too.
-ARG NIM_VERSION=2.2.14
-ARG NIM_SHA256=c1cbd106f9ff0c856e38abebd0ac9503c23aa3393174fcfc3307ee3b2bfe909a
+ARG NIM_VERSION=2.4.4
+ARG NIM_SHA256=8b6b8f7c633d2dd90051dbf22ab3b7cbac24a59d33dcf9a6426dceac2ac4ecd2
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     gcc g++ make cmake git curl ca-certificates xz-utils \
