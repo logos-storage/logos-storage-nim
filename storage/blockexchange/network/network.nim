@@ -124,10 +124,7 @@ proc send*(
     error "Error sending message", peer = id, msg = err.msg
   finally:
     if acquired:
-      try:
-        b.inflightSema.release()
-      except AsyncSemaphoreError as err:
-        error "Error releasing inflight semaphore", msg = err.msg
+      b.inflightSema.release2()
 
 proc handleWantList(
     b: BlockExcNetwork, peer: NetworkPeer, list: WantList
